@@ -97,3 +97,6 @@ cargo test --locked
 Written from the documented behaviour of a DAG node runner (nodes, edges,
 layers, write scopes, repair, verify). No code, strings, prompts or assets were
 copied from another project.
+
+<!-- STACK:AUTO:START stack -->
+<!-- STACK:AUTO:END stack -->

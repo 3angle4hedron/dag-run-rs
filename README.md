@@ -140,6 +140,11 @@ Everything is Rust: one binary per job, egui for GUIs, no Python/Node runtimes i
 | [lane-router-rs](https://github.com/Hermes-cli-rs/lane-router-rs) | lane router: work category -> model chain, reasoning effort, fallback and picker |
 | [dag-run-rs](https://github.com/Hermes-cli-rs/dag-run-rs) | DAG node runs: goal -> graph of nodes, parallel ready nodes, write-scope isolation, repair and verify |
 | [skill-router-rs](https://github.com/Hermes-cli-rs/skill-router-rs) | skill router: index the shared skill library and route a task to the expert skills that fit |
+| [hermes-parity-rs](https://github.com/Hermes-cli-rs/hermes-parity-rs) | parity agent group: capability snapshot, parity matrix across every Hermes version, per-version builder agents, check/build/release, timer |
+| [hermes-backup-rs](https://github.com/Hermes-cli-rs/hermes-backup-rs) | profile backup, verify and restore |
+| [skill-review-rs](https://github.com/Hermes-cli-rs/skill-review-rs) | skill revision review, approve, rollback, protect |
+| [gateway-trust-rs](https://github.com/Hermes-cli-rs/gateway-trust-rs) | gateway TLS pinning and credential hygiene audit |
+| [context-meter-rs](https://github.com/Hermes-cli-rs/context-meter-rs) | chat context usage estimate and compaction planner |
 
 - **How it works together:** [HOW-IT-WORKS.md](https://github.com/Hermes-cli-rs/hermes-stack/blob/main/HOW-IT-WORKS.md)
 - **Stack manifest:** [stack.json](https://github.com/Hermes-cli-rs/hermes-stack/blob/main/stack.json) · stack version `0.5.0` · this part `dag-run-rs` (commit record lives in stack.json, not here: a part README citing its own commit hash can never be committed in sync)

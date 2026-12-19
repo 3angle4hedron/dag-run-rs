@@ -1,0 +1,52 @@
+{
+  "schema": 1,
+  "name": "dag-run-rs",
+  "tagline": "DAG runs for Hermes: plan a goal as small nodes, parallel ready nodes, write-scope isolation, repair nodes and a separate verify node.",
+  "what_it_is": "Rust crate and CLI `dag-run`: validates a JSON node spec (unique ids, known edges, no self edges, no cycles, exactly one terminal verify node, read-only nodes declare no scope, and same-layer nodes have disjoint write scopes), stores one run record per goal under ~/.hermes/state/dag/<run>/, derives the ready set from satisfied dependencies, settles nodes as accepted/failed/blocked, adds capped repair nodes for failed ones and computes a verdict (verified only when every node is satisfied and the verify node met every criterion). `run` executes ready nodes in parallel batches with a fixed-argv executor (default `hermes -z` on the lane model), files stdout/stderr into per-node handoffs and parses CRITERION lines from a verify node's handoff. Ships a Hermes plugin (tool dag_run, slash /dag-run, CLI hermes dag-run) and the dag-run skill.",
+  "why_it_exists": "A big multi-part job should run end to end without the person driving it: the parent plans a graph the tool can validate, runs the ready nodes in parallel, checks a separate verify node against the goal, repairs failures before reporting, and reports done only on verified.",
+  "who_uses_it": [
+    "Hermes Agent parents running multi-part goals",
+    "subagents as node executors",
+    "the Hermes stack (stack.json part, binary + skill + plugin)"
+  ],
+  "inputs": [
+    "a JSON spec: goal, criteria, max_repair_cycles, nodes (id, prompt, category, role, depends_on, write_scope, read_only, kind)",
+    "settle/report/repair calls from the parent",
+    "optional executor template and lane-router for node models"
+  ],
+  "outputs": [
+    "~/.hermes/state/dag/<run>/run.json (nodes, attempts, repair groups, criteria, verdict inputs)",
+    "~/.hermes/state/dag/<run>/handoff/<node>.md (child reports)",
+    "verdict JSON: state, open, unmet_criteria, repair_cycles"
+  ],
+  "interfaces": {
+    "cli": [
+      "dag-run validate --spec FILE [--json]",
+      "dag-run define --spec FILE [--run ID] [--json]",
+      "dag-run status [--run ID]",
+      "dag-run ready [--run ID] [--json]",
+      "dag-run report --run R --node N [--note T]",
+      "dag-run settle --run R --node N --outcome accepted|failed|blocked [--note T] [--criteria c1=met,c2=unmet]",
+      "dag-run repair --run R --node N [--strategy T] [--prompt T]",
+      "dag-run verdict [--run ID] [--json]",
+      "dag-run runs",
+      "dag-run run [--spec FILE|--run ID] [--max-parallel N] [--exec TEMPLATE] [--auto-accept] [--json]"
+    ],
+    "http": "none",
+    "plugins": [
+      "dag-run: tool dag_run, slash /dag-run, CLI hermes dag-run"
+    ]
+  },
+  "health_check": "dag-run runs --json",
+  "install": "./install.sh",
+  "depends_on": [
+    "rust (build only)",
+    "optional: lane-router binary (node lanes; nodes still run on the default model without it)",
+    "optional: hermes CLI (default executor for dag-run run)"
+  ],
+  "used_by": [
+    "hermes-stack (stack.json part)"
+  ],
+  "license": "MIT OR Apache-2.0",
+  "repo": "https://github.com/Hermes-cli-rs/dag-run-rs"
+}

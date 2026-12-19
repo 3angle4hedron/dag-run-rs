@@ -1,0 +1,31 @@
+[package]
+name = "dag-run-rs"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+description = "DAG runs for Hermes: plan a goal as small nodes, validate edges and write scopes, dispatch ready nodes in parallel, repair failures, verify with a separate node"
+repository = "https://github.com/Hermes-cli-rs/dag-run-rs"
+readme = "README.md"
+keywords = ["hermes", "dag", "parallel", "agents", "cli"]
+categories = ["command-line-utilities", "development-tools"]
+
+[lib]
+name = "dag_run"
+path = "src/lib.rs"
+
+[[bin]]
+name = "dag-run"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.5", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+strip = true
+lto = "thin"

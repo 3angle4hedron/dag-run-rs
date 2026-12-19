@@ -207,12 +207,13 @@ mod tests {
             criteria: Default::default(),
             updated_at: 0,
             snapshot: Default::default(),
+            carried_from: None,
         }
     }
 
     fn rec(ws: &Path) -> RunRecord {
         RunRecord {
-            schema: 1,
+            schema: 2,
             run: "guard-test".into(),
             goal: "g".into(),
             workspace: ws.to_string_lossy().to_string(),
@@ -227,6 +228,9 @@ mod tests {
                 node("dir", &["pkg"], false),
             ],
             closed: false,
+            carry_base: None,
+            carried_from: None,
+            extends: Vec::new(),
         }
     }
 

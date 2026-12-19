@@ -16,6 +16,13 @@ use crate::spec::{validate, Criterion, NodeSpec, Spec};
 pub const DEFAULT_REPAIR_CYCLES: u32 = 2;
 pub const MAX_REPAIR_CYCLES_HARD: u32 = 10;
 
+/// Extend rounds one run may add (`extend`), across the whole run.
+pub const MAX_EXTEND_ROUNDS: usize = 2;
+
+/// Record format written by `define`: 2 adds `carry_base`, `carried_from`
+/// and `extends`. Older records (1) load unchanged.
+pub const SCHEMA: u32 = 2;
+
 /// Cap on files recorded in a dispatch snapshot; a larger workspace is marked
 /// `truncated` so the warning names its own blind spot.
 pub const SNAPSHOT_LIMIT: usize = 20_000;
@@ -81,6 +88,42 @@ pub struct NodeState {
     /// Workspace snapshot taken when this node was first ready for dispatch.
     #[serde(default)]
     pub snapshot: WorkspaceSnapshot,
+    /// Set on a `carried` node: the earlier run whose handoff stands in for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carried_from: Option<CarriedFrom>,
+}
+
+/// Where a `carried` node's work lives: an accepted node of an earlier run of
+/// the same goal and base, with an identical prompt, scope, deps and role.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CarriedFrom {
+    pub run: String,
+    pub handoff: String,
+    #[serde(default)]
+    pub reason: String,
+}
+
+/// What `define --carry-forward` carried and what it refused, with the reason.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CarryReport {
+    pub base: String,
+    pub from_run: String,
+    pub carried: Vec<CarryItem>,
+    pub not_carried: Vec<NotCarried>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CarryItem {
+    pub id: String,
+    pub from_run: String,
+    pub reason: String,
+    pub handoff: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NotCarried {
+    pub id: String,
+    pub reason: String,
 }
 
 fn default_origin() -> String {
@@ -106,6 +149,16 @@ pub struct RunRecord {
     pub nodes: Vec<NodeState>,
     #[serde(default)]
     pub closed: bool,
+    /// The base revision this run was defined on (`define --carry-forward`):
+    /// kept even when nothing was carried, so a later run can carry from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carry_base: Option<String>,
+    /// The run some of this run's nodes were carried from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carried_from: Option<String>,
+    /// Node ids added by each `extend` round, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extends: Vec<Vec<String>>,
 }
 
 pub fn now() -> u64 {
@@ -263,6 +316,78 @@ pub fn list_runs() -> Vec<String> {
 /// Create a run from a validated spec. Refuses an invalid spec and a run id
 /// that already exists.
 pub fn define(spec: &Spec, run: Option<&str>) -> Result<RunRecord> {
+    define_with_carry(spec, run, None).map(|(rec, _)| rec)
+}
+
+/// A base revision: a commit sha or tag, at most 64 characters, no spaces.
+pub fn valid_base(value: &str) -> Result<String> {
+    let base = value.trim();
+    let ok = !base.is_empty()
+        && base.len() <= 64
+        && base
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
+        && base
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '@' | '-'));
+    if !ok {
+        return Err(
+            "invalid_carry_forward: carry_forward is the base revision this run builds on (a commit sha or tag, at most 64 characters, no spaces)".to_string(),
+        );
+    }
+    Ok(base.to_string())
+}
+
+fn goal_key(goal: &str) -> String {
+    goal.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn workspace_root(workspace: &str) -> String {
+    std::fs::canonicalize(workspace)
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| workspace.trim().to_string())
+}
+
+/// What must be equal for a node to be the same work: prompt, write scope,
+/// depends_on and role.
+fn same_work(a: &NodeSpec, b: &NodeSpec) -> std::result::Result<(), &'static str> {
+    if a.prompt != b.prompt {
+        return Err("prompt_changed");
+    }
+    let mut a_scope = a.write_scope.clone();
+    let mut b_scope = b.write_scope.clone();
+    a_scope.sort();
+    b_scope.sort();
+    if a_scope != b_scope {
+        return Err("write_scope_changed");
+    }
+    let mut a_deps = a.depends_on.clone();
+    let mut b_deps = b.depends_on.clone();
+    a_deps.sort();
+    b_deps.sort();
+    if a_deps != b_deps {
+        return Err("depends_on_changed");
+    }
+    if a.role != b.role {
+        return Err("role_changed");
+    }
+    if a.kind != b.kind {
+        return Err("kind_changed");
+    }
+    Ok(())
+}
+
+/// Create a run, optionally carrying accepted nodes forward from an earlier
+/// run of the same goal, workspace and base (`carry_forward`).
+pub fn define_with_carry(
+    spec: &Spec,
+    run: Option<&str>,
+    carry_forward: Option<&str>,
+) -> Result<(RunRecord, CarryReport)> {
     let validation = validate(spec);
     if !validation.ok {
         let lines: Vec<String> = validation
@@ -293,7 +418,11 @@ pub fn define(spec: &Spec, run: Option<&str>) -> Result<RunRecord> {
         .max_repair_cycles
         .unwrap_or(DEFAULT_REPAIR_CYCLES)
         .clamp(1, MAX_REPAIR_CYCLES_HARD);
-    let nodes = spec
+    let base = match carry_forward {
+        Some(raw) => Some(valid_base(raw)?),
+        None => None,
+    };
+    let nodes: Vec<NodeState> = spec
         .nodes
         .iter()
         .map(|n| NodeState {
@@ -307,10 +436,11 @@ pub fn define(spec: &Spec, run: Option<&str>) -> Result<RunRecord> {
             criteria: BTreeMap::new(),
             updated_at: now(),
             snapshot: WorkspaceSnapshot::default(),
+            carried_from: None,
         })
         .collect();
-    let rec = RunRecord {
-        schema: 1,
+    let mut rec = RunRecord {
+        schema: SCHEMA,
         run: run_id,
         goal: spec.goal.clone(),
         workspace,
@@ -319,9 +449,177 @@ pub fn define(spec: &Spec, run: Option<&str>) -> Result<RunRecord> {
         max_repair_cycles: cycles,
         nodes,
         closed: false,
+        carry_base: base.clone(),
+        carried_from: None,
+        extends: Vec::new(),
+    };
+    let report = match base {
+        Some(base) => carry_forward_into(&mut rec, &base),
+        None => CarryReport::default(),
     };
     save(&rec)?;
-    Ok(rec)
+    Ok((rec, report))
+}
+
+/// One candidate prior run with what it would carry and what it would refuse.
+type CarryPick = (
+    RunRecord,
+    BTreeMap<String, String>,
+    BTreeMap<String, String>,
+);
+
+/// Carry into `rec` (whose `carry_base` is already set) the nodes an earlier
+/// run of the same goal, workspace and base accepted. Mutates `rec` in place
+/// and returns what was carried and refused.
+pub fn carry_forward_into(rec: &mut RunRecord, base: &str) -> CarryReport {
+    let goal = goal_key(&rec.goal);
+    let workspace = workspace_root(&rec.workspace);
+    let mut candidates: Vec<RunRecord> = Vec::new();
+    for other in list_runs() {
+        if other == rec.run {
+            continue;
+        }
+        let Ok(prior) = load(&other) else { continue };
+        if prior.carry_base.as_deref() != Some(base) {
+            continue;
+        }
+        if goal_key(&prior.goal) != goal || workspace_root(&prior.workspace) != workspace {
+            continue;
+        }
+        candidates.push(prior);
+    }
+    // The run that carries the most nodes wins; the newest breaks a tie.
+    let mut best: Option<CarryPick> = None;
+    for prior in candidates {
+        let (carried, refused) = carry_from(rec, &prior);
+        let better = match &best {
+            None => true,
+            Some((p, c, _)) => {
+                carried.len() > c.len()
+                    || (carried.len() == c.len() && prior.created_at > p.created_at)
+            }
+        };
+        if better {
+            best = Some((prior, carried, refused));
+        }
+    }
+    let Some((prior, carried, refused)) = best else {
+        return CarryReport {
+            base: base.to_string(),
+            from_run: String::new(),
+            carried: Vec::new(),
+            not_carried: rec
+                .nodes
+                .iter()
+                .map(|n| NotCarried {
+                    id: n.spec.id.clone(),
+                    reason: "no_prior_run".to_string(),
+                })
+                .collect(),
+        };
+    };
+    let from_run = prior.run.clone();
+    let reason = format!(
+        "accepted in run {from_run} with the same prompt, write_scope, depends_on and base {base}"
+    );
+    let mut items: Vec<CarryItem> = Vec::new();
+    for node in rec.nodes.iter_mut() {
+        if let Some(handoff) = carried.get(&node.spec.id) {
+            node.status = "carried".to_string();
+            node.note = reason.clone();
+            node.updated_at = now();
+            node.carried_from = Some(CarriedFrom {
+                run: from_run.clone(),
+                handoff: handoff.clone(),
+                reason: reason.clone(),
+            });
+            items.push(CarryItem {
+                id: node.spec.id.clone(),
+                from_run: from_run.clone(),
+                reason: reason.clone(),
+                handoff: handoff.clone(),
+            });
+        }
+    }
+    if !items.is_empty() {
+        rec.carried_from = Some(from_run.clone());
+    }
+    CarryReport {
+        base: base.to_string(),
+        from_run,
+        carried: items,
+        not_carried: refused
+            .into_iter()
+            .map(|(id, reason)| NotCarried { id, reason })
+            .collect(),
+    }
+}
+
+/// `(carried: node id -> earlier handoff, refused: node id -> reason)` for
+/// carrying `rec`'s nodes from one earlier run.
+fn carry_from(
+    rec: &RunRecord,
+    prior: &RunRecord,
+) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
+    let mut carried: BTreeMap<String, String> = BTreeMap::new();
+    let mut refused: BTreeMap<String, String> = BTreeMap::new();
+    for node in &rec.nodes {
+        let id = &node.spec.id;
+        let old = prior.nodes.iter().find(|n| &n.spec.id == id);
+        let refusal = if node.spec.kind == "verify" {
+            Some("verify_runs_again")
+        } else {
+            match old {
+                None => Some("not_in_prior_run"),
+                Some(old) if old.origin != "define" => Some("not_in_prior_run"),
+                Some(old) => match same_work(&node.spec, &old.spec) {
+                    Err(why) => Some(why),
+                    Ok(()) if !satisfied(prior, id) => Some(match old.status.as_str() {
+                        "failed" => "prior_failed",
+                        "blocked" => "prior_blocked",
+                        _ => "prior_not_accepted",
+                    }),
+                    Ok(()) if !handoff_path(&prior.run, id).is_file() => {
+                        Some("prior_handoff_missing")
+                    }
+                    Ok(()) => None,
+                },
+            }
+        };
+        match refusal {
+            Some(why) => {
+                refused.insert(id.clone(), why.to_string());
+            }
+            None => {
+                carried.insert(
+                    id.clone(),
+                    handoff_path(&prior.run, id).to_string_lossy().to_string(),
+                );
+            }
+        }
+    }
+    // A node whose parent runs again builds on new work, so it runs again too.
+    let mut moved = true;
+    while moved {
+        moved = false;
+        for node in &rec.nodes {
+            let id = &node.spec.id;
+            if !carried.contains_key(id) {
+                continue;
+            }
+            if node
+                .spec
+                .depends_on
+                .iter()
+                .any(|p| !carried.contains_key(p))
+            {
+                carried.remove(id);
+                refused.insert(id.clone(), "parent_runs_again".to_string());
+                moved = true;
+            }
+        }
+    }
+    (carried, refused)
 }
 
 fn find(rec: &RunRecord, node_id: &str) -> Result<usize> {
@@ -337,7 +635,7 @@ pub fn satisfied(rec: &RunRecord, node_id: &str) -> bool {
     let Some(node) = rec.nodes.iter().find(|n| n.spec.id == node_id) else {
         return false;
     };
-    if node.status == "accepted" {
+    if node.status == "accepted" || node.status == "carried" {
         return true;
     }
     if node.status == "failed" || node.status == "blocked" {
@@ -511,6 +809,16 @@ pub fn settle(
     if rec.nodes[idx].status == "accepted" {
         return Err(format!("node `{node_id}` is already accepted"));
     }
+    if rec.nodes[idx].status == "carried" {
+        let from = rec.nodes[idx]
+            .carried_from
+            .as_ref()
+            .map(|c| c.run.clone())
+            .unwrap_or_else(|| "an earlier run".to_string());
+        return Err(format!(
+            "node `{node_id}` is carried from run {from}; it was not run in this run"
+        ));
+    }
     let is_verify = rec.nodes[idx].spec.kind == "verify";
     if !criteria.is_empty() && !is_verify {
         return Err("criteria statuses apply only to the verify node".to_string());
@@ -660,9 +968,187 @@ pub fn repair(
         criteria: BTreeMap::new(),
         updated_at: now(),
         snapshot: WorkspaceSnapshot::default(),
+        carried_from: None,
     };
     rec.nodes.push(node);
     Ok(new_id)
+}
+
+/// Add one round of nodes to a run whose every node is satisfied, because the
+/// goal check found work missing. The verify node is re-opened to check the
+/// new work: it depends on the new nodes and runs again. `criteria` adds new
+/// goal criteria (new ids only). Returns the new node ids.
+pub fn extend(
+    rec: &mut RunRecord,
+    added: &[NodeSpec],
+    criteria: &[Criterion],
+    found_by: Option<&str>,
+) -> Result<Vec<String>> {
+    let round = rec.extends.len() + 1;
+    if rec.extends.len() >= MAX_EXTEND_ROUNDS {
+        return Err(format!(
+            "extend_limit_reached: this run has had {MAX_EXTEND_ROUNDS} extend rounds; report what is still open"
+        ));
+    }
+    if let Some(open) = rec.nodes.iter().find(|n| !satisfied(rec, &n.spec.id)) {
+        return Err(format!(
+            "run_not_done: node `{}` is {}; finish the run or repair it before extending",
+            open.spec.id, open.status
+        ));
+    }
+    if added.is_empty() {
+        return Err("empty_graph: an extend round needs at least one node".to_string());
+    }
+    let verify_idx = rec
+        .nodes
+        .iter()
+        .position(|n| n.spec.kind == "verify")
+        .ok_or_else(|| "no_verify_node: a run needs one node with kind `verify`".to_string())?;
+    if let Some(found) = found_by.filter(|f| !f.trim().is_empty()) {
+        if !rec.nodes.iter().any(|n| n.spec.id == found) {
+            return Err(format!(
+                "unknown_node: found_by `{found}` is not in run `{}`",
+                rec.run
+            ));
+        }
+    }
+    let existing: BTreeSet<String> = rec.nodes.iter().map(|n| n.spec.id.clone()).collect();
+    let mut group: BTreeSet<String> = BTreeSet::new();
+    for node in added {
+        if node.id.trim().is_empty() {
+            return Err("empty_id: every node needs an id".to_string());
+        }
+        if existing.contains(&node.id) || !group.insert(node.id.clone()) {
+            return Err(format!("duplicate_id: node `{}` already exists", node.id));
+        }
+        if node.kind != "work" {
+            return Err(format!(
+                "multiple_verify_nodes: node `{}` is {}; the run already has verify node `{}`",
+                node.id, node.kind, rec.nodes[verify_idx].spec.id
+            ));
+        }
+        if node.read_only && !node.write_scope.is_empty() {
+            return Err(format!(
+                "read_only_with_scope: node `{}` is read_only and declares a write_scope",
+                node.id
+            ));
+        }
+    }
+    for node in added {
+        for dep in &node.depends_on {
+            if dep == &node.id {
+                return Err(format!(
+                    "self_dependency: node `{}` depends on itself",
+                    node.id
+                ));
+            }
+            if !existing.contains(dep) && !group.contains(dep) {
+                return Err(format!(
+                    "unknown_dependency: node `{}` depends on unknown node `{dep}`",
+                    node.id
+                ));
+            }
+            if !group.contains(dep) && !satisfied(rec, dep) {
+                return Err(format!(
+                    "extend_depends_on_open_node: node `{}` may depend only on satisfied nodes or on this round's own, not `{dep}`",
+                    node.id
+                ));
+            }
+        }
+    }
+    // Whole-graph checks: no cycle, and same-layer write scopes stay disjoint.
+    let mut ids: Vec<String> = rec.nodes.iter().map(|n| n.spec.id.clone()).collect();
+    ids.extend(added.iter().map(|n| n.id.clone()));
+    let mut parents: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for n in &rec.nodes {
+        parents.insert(n.spec.id.clone(), n.spec.depends_on.clone());
+    }
+    for n in added {
+        parents.insert(n.id.clone(), n.depends_on.clone());
+    }
+    let (placed, stuck) = crate::spec::layer_of(&ids, &parents);
+    if !stuck.is_empty() {
+        return Err(format!(
+            "cycle: the graph has a cycle; these nodes can never start: {}",
+            stuck.join(", ")
+        ));
+    }
+    let depth = placed.values().max().map(|m| m + 1).unwrap_or(0);
+    let mut layers: Vec<Vec<&NodeSpec>> = vec![Vec::new(); depth];
+    let all: Vec<&NodeSpec> = rec
+        .nodes
+        .iter()
+        .map(|n| &n.spec)
+        .chain(added.iter())
+        .collect();
+    for spec in &all {
+        if let Some(l) = placed.get(&spec.id) {
+            layers[*l].push(spec);
+        }
+    }
+    for layer in &layers {
+        for (i, a) in layer.iter().enumerate() {
+            if a.read_only {
+                continue;
+            }
+            for b in layer.iter().skip(i + 1) {
+                if b.read_only || (!group.contains(&a.id) && !group.contains(&b.id)) {
+                    continue;
+                }
+                if let Some((x, y)) = crate::spec::scopes_overlap(&a.write_scope, &b.write_scope) {
+                    return Err(format!(
+                        "shared_write_scope: nodes `{}` and `{}` can run at the same time and share write scope (`{x}` vs `{y}`); add an edge or one owner",
+                        a.id, b.id
+                    ));
+                }
+            }
+        }
+    }
+    // New criteria only: nothing rewrites or removes one already in the run.
+    let known: BTreeSet<String> = rec.criteria.iter().map(|c| c.id.clone()).collect();
+    let mut more: Vec<Criterion> = Vec::new();
+    for c in criteria {
+        if known.contains(&c.id) || more.iter().any(|m| m.id == c.id) {
+            return Err(format!(
+                "duplicate_criterion: criterion `{}` is already in the run",
+                c.id
+            ));
+        }
+        more.push(c.clone());
+    }
+    let origin = format!("extend:{round}");
+    let new_ids: Vec<String> = added.iter().map(|n| n.id.clone()).collect();
+    for spec in added {
+        rec.nodes.push(NodeState {
+            spec: spec.clone(),
+            origin: origin.clone(),
+            repair_cycle: 0,
+            attempt: 1,
+            status: "pending".to_string(),
+            note: String::new(),
+            strategy: String::new(),
+            criteria: BTreeMap::new(),
+            updated_at: now(),
+            snapshot: WorkspaceSnapshot::default(),
+            carried_from: None,
+        });
+    }
+    rec.extends.push(new_ids.clone());
+    rec.criteria.extend(more);
+    // The verify node checks the new work: depend on it, and run again.
+    let v = &mut rec.nodes[verify_idx];
+    for id in &new_ids {
+        if !v.spec.depends_on.contains(id) {
+            v.spec.depends_on.push(id.clone());
+        }
+    }
+    v.status = "pending".to_string();
+    v.note.clear();
+    v.criteria.clear();
+    v.snapshot = WorkspaceSnapshot::default();
+    v.updated_at = now();
+    rec.closed = false;
+    Ok(new_ids)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1089,6 +1575,305 @@ mod tests {
             .snapshot
             .truncated = true;
         assert!(verify_workspace(&rec, "verify").unwrap().truncated);
+    }
+
+    fn accept_with_handoff(rec: &mut RunRecord, id: &str, criteria: &[(String, String)]) {
+        let path = handoff_path(&rec.run, id);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, format!("{id} done")).unwrap();
+        settle(rec, id, "accepted", None, criteria).unwrap();
+    }
+
+    fn both_met() -> Vec<(String, String)> {
+        vec![
+            ("c1".to_string(), "met".to_string()),
+            ("c2".to_string(), "met".to_string()),
+        ]
+    }
+
+    fn carry_workspace(dir: &tempfile::TempDir) -> Spec {
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let mut spec = base_spec();
+        spec.workspace = Some(ws.to_string_lossy().to_string());
+        spec
+    }
+
+    fn work(id: &str, deps: &[&str], scope: &str) -> NodeSpec {
+        NodeSpec {
+            id: id.into(),
+            prompt: format!("do {id}"),
+            category: None,
+            role: None,
+            depends_on: deps.iter().map(|s| s.to_string()).collect(),
+            write_scope: vec![scope.into()],
+            read_only: false,
+            kind: "work".into(),
+        }
+    }
+
+    #[test]
+    fn carry_forward_carries_unchanged_accepted_nodes_and_never_verify() {
+        let dir = tempfile::tempdir().unwrap();
+        set_state_dir_for_test(&dir.path().join("state"));
+        let spec = carry_workspace(&dir);
+        let (mut first, _) = define_with_carry(&spec, Some("feat1"), Some("base123")).unwrap();
+        accept_with_handoff(&mut first, "a", &[]);
+        accept_with_handoff(&mut first, "b", &[]);
+        accept_with_handoff(&mut first, "verify", &both_met());
+        save(&first).unwrap();
+        assert_eq!(verdict(&first).state, "verified");
+
+        let (mut second, report) =
+            define_with_carry(&spec, Some("feat2"), Some("base123")).unwrap();
+        assert_eq!(report.from_run, "feat1");
+        let carried: Vec<&str> = report.carried.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(carried, vec!["a", "b"]);
+        assert_eq!(
+            report
+                .not_carried
+                .iter()
+                .map(|n| (n.id.as_str(), n.reason.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("verify", "verify_runs_again")]
+        );
+        assert_eq!(second.schema, SCHEMA);
+        assert_eq!(second.carry_base.as_deref(), Some("base123"));
+        assert_eq!(second.carried_from.as_deref(), Some("feat1"));
+        let a = second.nodes.iter().find(|n| n.spec.id == "a").unwrap();
+        assert_eq!(a.status, "carried");
+        let from = a.carried_from.clone().unwrap();
+        assert_eq!(from.run, "feat1");
+        assert!(
+            from.handoff.ends_with("feat1/handoff/a.md"),
+            "{}",
+            from.handoff
+        );
+        let ready_ids: Vec<&str> = ready(&second).iter().map(|n| n.spec.id.as_str()).collect();
+        assert_eq!(ready_ids, vec!["verify"], "only verify runs again");
+        assert_eq!(verdict(&second).state, "unverified");
+        // a carried node is not settled in this run
+        let err = settle(&mut second, "a", "accepted", None, &[]).unwrap_err();
+        assert!(err.contains("carried"), "{err}");
+        // verify passing over the carried work is what verifies the run
+        accept_with_handoff(&mut second, "verify", &both_met());
+        assert_eq!(verdict(&second).state, "verified");
+    }
+
+    #[test]
+    fn carry_forward_refuses_changed_work_and_its_dependents() {
+        let dir = tempfile::tempdir().unwrap();
+        set_state_dir_for_test(&dir.path().join("state"));
+        let mut spec = carry_workspace(&dir);
+        spec.nodes[1].depends_on = vec!["a".into()];
+        spec.nodes[2].depends_on = vec!["a".into(), "b".into()];
+        let (mut first, _) = define_with_carry(&spec, Some("feat1"), Some("base123")).unwrap();
+        for id in ["a", "b"] {
+            accept_with_handoff(&mut first, id, &[]);
+        }
+        accept_with_handoff(&mut first, "verify", &both_met());
+        save(&first).unwrap();
+
+        let mut changed = spec.clone();
+        changed.nodes[0].prompt = "build a, also JSON".into();
+        let (_second, report) =
+            define_with_carry(&changed, Some("feat2"), Some("base123")).unwrap();
+        assert!(report.carried.is_empty(), "{:?}", report.carried);
+        let refused: BTreeMap<&str, &str> = report
+            .not_carried
+            .iter()
+            .map(|n| (n.id.as_str(), n.reason.as_str()))
+            .collect();
+        assert_eq!(refused.get("a"), Some(&"prompt_changed"));
+        assert_eq!(refused.get("b"), Some(&"parent_runs_again"));
+        assert_eq!(refused.get("verify"), Some(&"verify_runs_again"));
+
+        let mut scope_changed = spec.clone();
+        scope_changed.nodes[1].write_scope = vec!["src/b/other/**".into()];
+        let (_third, report) =
+            define_with_carry(&scope_changed, Some("feat3"), Some("base123")).unwrap();
+        let carried: Vec<&str> = report.carried.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(carried, vec!["a"], "b changed scope; verify never carried");
+    }
+
+    #[test]
+    fn carry_forward_without_a_matching_prior_run_carries_nothing_and_keeps_base() {
+        let dir = tempfile::tempdir().unwrap();
+        set_state_dir_for_test(&dir.path().join("state"));
+        let spec = carry_workspace(&dir);
+        let (first, _) = define_with_carry(&spec, Some("feat1"), Some("base123")).unwrap();
+        let (second, report) = define_with_carry(&spec, Some("feat2"), Some("otherbase")).unwrap();
+        assert!(report.carried.is_empty());
+        assert!(report
+            .not_carried
+            .iter()
+            .all(|n| n.reason == "no_prior_run"));
+        assert_eq!(second.carry_base.as_deref(), Some("otherbase"));
+        // a run defined without a base is never carried from
+        let _ = define(&spec, Some("feat3")).unwrap();
+        let (fourth, report) = define_with_carry(&spec, Some("feat4"), Some("otherbase")).unwrap();
+        assert!(report.carried.is_empty(), "feat3 has no carry_base");
+        assert_eq!(first.carry_base.as_deref(), Some("base123"));
+        let ready_ids: Vec<&str> = ready(&fourth).iter().map(|n| n.spec.id.as_str()).collect();
+        assert_eq!(ready_ids, vec!["a", "b"]);
+        // an invalid base is refused before anything is written
+        for bad in ["", "has space", &"x".repeat(65)] {
+            let err = define_with_carry(&spec, Some("feat5"), Some(bad)).unwrap_err();
+            assert!(err.contains("invalid_carry_forward"), "{err}");
+            assert!(!run_dir("feat5").join("run.json").exists());
+        }
+    }
+
+    #[test]
+    fn carry_forward_refuses_a_missing_prior_handoff_and_a_failed_node() {
+        let dir = tempfile::tempdir().unwrap();
+        set_state_dir_for_test(&dir.path().join("state"));
+        let spec = carry_workspace(&dir);
+        let (mut first, _) = define_with_carry(&spec, Some("feat1"), Some("base123")).unwrap();
+        accept_with_handoff(&mut first, "a", &[]);
+        std::fs::create_dir_all(handoff_path("feat1", "b").parent().unwrap()).unwrap();
+        std::fs::write(handoff_path("feat1", "b"), "b done").unwrap();
+        settle(&mut first, "b", "failed", Some("boom"), &[]).unwrap();
+        std::fs::remove_file(handoff_path("feat1", "a")).unwrap();
+        save(&first).unwrap();
+        let (_second, report) = define_with_carry(&spec, Some("feat2"), Some("base123")).unwrap();
+        let refused: BTreeMap<&str, &str> = report
+            .not_carried
+            .iter()
+            .map(|n| (n.id.as_str(), n.reason.as_str()))
+            .collect();
+        assert_eq!(refused.get("a"), Some(&"prior_handoff_missing"));
+        assert_eq!(refused.get("b"), Some(&"prior_failed"));
+        assert!(report.carried.is_empty());
+    }
+
+    #[test]
+    fn extend_adds_a_round_reopens_verify_and_is_capped() {
+        let (_d, mut rec) = fresh();
+        // not finished yet: extend is refused
+        let err = extend(&mut rec, &[work("c", &["a"], "src/c/**")], &[], None).unwrap_err();
+        assert!(err.contains("run_not_done"), "{err}");
+        accept_with_handoff(&mut rec, "a", &[]);
+        accept_with_handoff(&mut rec, "b", &[]);
+        accept_with_handoff(&mut rec, "verify", &both_met());
+        assert_eq!(verdict(&rec).state, "verified");
+        assert!(rec.closed);
+
+        let extra = Criterion {
+            id: "c3".into(),
+            text: "extra done".into(),
+        };
+        let ids = extend(&mut rec, &[work("c", &["a"], "src/c/**")], &[extra], None).unwrap();
+        assert_eq!(ids, vec!["c"]);
+        assert_eq!(rec.extends, vec![vec!["c".to_string()]]);
+        assert!(!rec.closed);
+        let c = rec.nodes.iter().find(|n| n.spec.id == "c").unwrap();
+        assert_eq!(c.origin, "extend:1");
+        assert_eq!(c.status, "pending");
+        let v = rec.nodes.iter().find(|n| n.spec.id == "verify").unwrap();
+        assert_eq!(v.status, "pending", "verify re-opened over the new work");
+        assert!(v.spec.depends_on.contains(&"c".to_string()));
+        assert!(v.criteria.is_empty());
+        assert_eq!(verdict(&rec).state, "unverified");
+        let ready_ids: Vec<&str> = ready(&rec).iter().map(|n| n.spec.id.as_str()).collect();
+        assert_eq!(ready_ids, vec!["c"], "verify waits for the new node");
+
+        accept_with_handoff(&mut rec, "c", &[]);
+        let all_met = vec![
+            ("c1".to_string(), "met".to_string()),
+            ("c2".to_string(), "met".to_string()),
+            ("c3".to_string(), "met".to_string()),
+        ];
+        accept_with_handoff(&mut rec, "verify", &all_met);
+        assert_eq!(verdict(&rec).state, "verified");
+
+        // round 2, then the cap
+        let ids = extend(&mut rec, &[work("d", &["c"], "src/d/**")], &[], None).unwrap();
+        assert_eq!(ids, vec!["d"]);
+        assert_eq!(
+            rec.nodes.iter().find(|n| n.spec.id == "d").unwrap().origin,
+            "extend:2"
+        );
+        accept_with_handoff(&mut rec, "d", &[]);
+        accept_with_handoff(&mut rec, "verify", &all_met);
+        let err = extend(&mut rec, &[work("e", &["d"], "src/e/**")], &[], None).unwrap_err();
+        assert!(err.contains("extend_limit_reached"), "{err}");
+    }
+
+    #[test]
+    fn extend_refuses_bad_rounds_without_changing_the_record() {
+        let (_d, mut rec) = fresh();
+        accept_with_handoff(&mut rec, "a", &[]);
+        accept_with_handoff(&mut rec, "b", &[]);
+        accept_with_handoff(&mut rec, "verify", &both_met());
+        let before = serde_json::to_string(&rec).unwrap();
+
+        // empty round
+        assert!(extend(&mut rec, &[], &[], None)
+            .unwrap_err()
+            .contains("empty_graph"));
+        // existing id, a new verify node, unknown dep, self dep
+        assert!(extend(&mut rec, &[work("a", &[], "src/x/**")], &[], None)
+            .unwrap_err()
+            .contains("duplicate_id"));
+        let mut v = work("verify2", &["a"], "src/v/**");
+        v.kind = "verify".into();
+        assert!(extend(&mut rec, &[v], &[], None)
+            .unwrap_err()
+            .contains("multiple_verify_nodes"));
+        assert!(
+            extend(&mut rec, &[work("c", &["ghost"], "src/c/**")], &[], None)
+                .unwrap_err()
+                .contains("unknown_dependency")
+        );
+        assert!(
+            extend(&mut rec, &[work("c", &["c"], "src/c/**")], &[], None)
+                .unwrap_err()
+                .contains("self_dependency")
+        );
+        // same layer as `a` (no edge) and overlapping scope
+        assert!(extend(&mut rec, &[work("c", &[], "src/a/x.rs")], &[], None)
+            .unwrap_err()
+            .contains("shared_write_scope"));
+        // duplicate criterion id
+        let dup = Criterion {
+            id: "c1".into(),
+            text: "again".into(),
+        };
+        assert!(
+            extend(&mut rec, &[work("c", &["a"], "src/c/**")], &[dup], None)
+                .unwrap_err()
+                .contains("duplicate_criterion")
+        );
+        // found_by must name a node in the run
+        assert!(extend(
+            &mut rec,
+            &[work("c", &["a"], "src/c/**")],
+            &[],
+            Some("ghost")
+        )
+        .unwrap_err()
+        .contains("unknown_node"));
+        assert_eq!(serde_json::to_string(&rec).unwrap(), before);
+    }
+
+    #[test]
+    fn a_schema_1_record_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        set_state_dir_for_test(dir.path());
+        let run_dir = run_dir("old");
+        std::fs::create_dir_all(&run_dir).unwrap();
+        std::fs::write(
+            run_dir.join("run.json"),
+            r#"{"schema":1,"run":"old","goal":"g","workspace":"/tmp","created_at":1,
+                "max_repair_cycles":2,"nodes":[{"id":"a","prompt":"p","kind":"work","status":"pending"}]}"#,
+        )
+        .unwrap();
+        let rec = load("old").unwrap();
+        assert_eq!(rec.schema, 1);
+        assert!(rec.carry_base.is_none());
+        assert!(rec.extends.is_empty());
+        assert!(rec.nodes[0].carried_from.is_none());
     }
 
     #[test]

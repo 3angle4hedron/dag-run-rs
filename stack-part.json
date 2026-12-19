@@ -22,7 +22,8 @@
   "interfaces": {
     "cli": [
       "dag-run validate --spec FILE [--json]",
-      "dag-run define --spec FILE [--run ID] [--json]",
+      "dag-run define --spec FILE [--run ID] [--carry-forward BASE] [--json]",
+      "dag-run extend --run R --spec FILE [--found-by NODE] [--json]",
       "dag-run status [--run ID]",
       "dag-run ready [--run ID] [--json]",
       "dag-run report --run R --node N [--note T]",

@@ -31,10 +31,11 @@ from pathlib import Path
 from typing import Any
 
 USAGE = (
-    "Usage: /dag-run [validate --spec FILE | define --spec FILE [--run ID] | status [--run ID] | "
+    "Usage: /dag-run [validate --spec FILE | define --spec FILE [--run ID] [--carry-forward BASE] | status [--run ID] | "
     "ready [--run ID] | settle --run R --node N --outcome accepted|failed|blocked [--note T] "
     "[--criteria c1=met,c2=unmet] [--verify-workspace] | report --run R --node N [--note T] | repair --run R --node N "
-    "[--strategy T] | verdict [--run R] | runs | run --spec FILE|--run ID --auto-accept]\n"
+    "[--strategy T] | extend --run R --spec FILE [--found-by NODE] | verdict [--run R] | runs | "
+    "run --spec FILE|--run ID --auto-accept]\n"
     "The JSON spec: {goal, criteria:[{id,text}], max_repair_cycles, nodes:[{id, prompt, category, role, "
     "depends_on, write_scope, read_only, kind}]}"
 )
@@ -97,7 +98,7 @@ def dag_run_tool(args: Any, **kwargs: Any) -> str:
     tokens = [action]
     tmp_path: str | None = None
     try:
-        if action in ("validate", "define"):
+        if action in ("validate", "define", "extend"):
             spec = args.get("spec")
             if isinstance(spec, dict):
                 fd, tmp_path = tempfile.mkstemp(prefix="dag-spec-", suffix=".json")
@@ -116,6 +117,10 @@ def dag_run_tool(args: Any, **kwargs: Any) -> str:
         run_id = args.get("run")
         if run_id:
             tokens += ["--run", str(run_id)]
+        if action == "define" and args.get("carry_forward"):
+            tokens += ["--carry-forward", str(args["carry_forward"])]
+        if action == "extend" and args.get("found_by"):
+            tokens += ["--found-by", str(args["found_by"])]
         if action in ("settle", "report", "repair"):
             node = args.get("node")
             if not node:
@@ -166,7 +171,7 @@ def _slash(raw_args: str = "") -> str:
         return f"dag-run: {exc}\n{USAGE}"
     if not tokens or tokens[0] in ("help", "-h", "--help"):
         return USAGE
-    if tokens[0] in ("validate", "define", "status", "ready", "settle", "report", "repair", "verdict", "runs", "run"):
+    if tokens[0] in ("validate", "define", "status", "ready", "settle", "report", "repair", "extend", "verdict", "runs", "run"):
         _code, text = run_binary(tokens)
         return text
     return f"dag-run: unknown action {tokens[0]}\n{USAGE}"
@@ -254,19 +259,24 @@ SCHEMA = {
         "satisfied with their lane and handoff path; report(run, node, note) records a child's "
         "return; settle(run, node, outcome=accepted|failed|blocked, note?, criteria?) records the "
         "parent's judgement after reading the node's handoff; repair(run, node, strategy?) adds a "
-        "repair node for a failed node (capped); verdict(run) returns verified/needs_repair/"
+        "repair node for a failed node (capped); extend(run, spec, found_by?) adds a round of work "
+        "nodes to a verified run and re-opens verify (max 2 rounds); verdict(run) returns verified/needs_repair/"
         "blocked/unverified; run(spec|run, max_parallel?, exec?, auto_accept?) executes ready "
-        "nodes in parallel. Report a goal met only when verdict is verified."
+        "nodes in parallel. define(spec, run?, carry_forward?) with carry_forward=BASE carries "
+        "accepted unchanged nodes forward from an earlier run of the same goal, workspace and base. "
+        "Report a goal met only when verdict is verified."
     ),
     "parameters": {
         "type": "object",
         "properties": {
             "action": {
                 "type": "string",
-                "enum": ["validate", "define", "status", "ready", "settle", "report", "repair", "verdict", "run"],
+                "enum": ["validate", "define", "status", "ready", "settle", "report", "repair", "extend", "verdict", "run"],
             },
-            "spec": {"type": "object", "description": "Spec object (or path): {goal, criteria:[{id,text}], max_repair_cycles, nodes:[...]}; each node: {id, prompt, category, role, depends_on, write_scope, read_only, kind: work|verify}"},
+            "spec": {"type": "object", "description": "Spec object (or path): {goal, criteria:[{id,text}], max_repair_cycles, nodes:[...]}; each node: {id, prompt, category, role, depends_on, write_scope, read_only, kind: work|verify}. For extend: {nodes:[...], criteria:[...]} (new criterion ids only)"},
             "run": {"type": "string", "description": "Run id"},
+            "carry_forward": {"type": "string", "description": "define only: base revision (commit sha or tag, max 64 chars, no spaces) to carry accepted unchanged nodes forward from an earlier run of the same goal, workspace and base"},
+            "found_by": {"type": "string", "description": "extend only: node whose check found the missing work (default: the verify node)"},
             "node": {"type": "string", "description": "Node id"},
             "outcome": {"type": "string", "enum": ["accepted", "failed", "blocked"]},
             "note": {"type": "string"},

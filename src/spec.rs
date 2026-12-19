@@ -51,6 +51,15 @@ pub struct Spec {
     pub nodes: Vec<NodeSpec>,
 }
 
+/// What `dag-run extend --spec FILE` reads: nodes to add to a finished run
+/// and, optionally, goal criteria the run does not have yet.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Extension {
+    #[serde(default)]
+    pub criteria: Vec<Criterion>,
+    pub nodes: Vec<NodeSpec>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Problem {
     pub code: String,

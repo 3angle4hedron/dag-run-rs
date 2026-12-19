@@ -9,8 +9,11 @@ pub mod state;
 
 pub use exec::{build_argv, parse_criteria, run_ready, RunSummary};
 pub use lane::{resolve_lane, LaneView};
-pub use spec::{layers, validate, Criterion, NodeSpec, Problem, Spec, Validation};
-pub use state::{define, dispatch_nodes, load, ready, repair, settle, verdict, RunRecord, Verdict};
+pub use spec::{layers, validate, Criterion, Extension, NodeSpec, Problem, Spec, Validation};
+pub use state::{
+    define, define_with_carry, dispatch_nodes, extend, load, ready, repair, settle, verdict,
+    CarryReport, RunRecord, Verdict,
+};
 
 /// Render a status view as plain text.
 pub fn render_status(rec: &RunRecord) -> String {

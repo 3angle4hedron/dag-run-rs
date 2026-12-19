@@ -48,7 +48,40 @@ dag-run run --spec spec.json --auto-accept --max-parallel 4
 ```
 
 In Hermes: the `dag_run` tool (actions `validate|define|status|ready|settle|
-report|repair|verdict|run`), slash `/dag-run`, CLI `hermes dag-run ...`.
+report|repair|extend|verdict|run`), slash `/dag-run`, CLI `hermes dag-run ...`.
+
+## Carry forward and extend
+
+`define --carry-forward BASE` (BASE: a commit sha or tag, up to 64 chars, no
+spaces) carries accepted nodes forward from an earlier run of the same goal,
+workspace and base, so a re-run only does the work that changed. A node is
+carried (`status: carried`, never handed out, never settleable in this run)
+only when the earlier run has the same node id with the same prompt,
+write_scope, depends_on, role and kind, that node is accepted, and its handoff
+file still exists. The verify node is never carried: it runs over the carried
+work. A node whose parent runs again runs again too. The record keeps
+`carry_base` either way, so a later run can carry from it.
+
+```sh
+dag-run define --spec spec.json --run feat2 --carry-forward a5649293b [--json]
+```
+
+`extend --run R --spec FILE` adds one round of nodes (kind `work`) to a run
+whose every node is satisfied, when the goal check found work missing. The
+new nodes may depend on satisfied nodes and on each other; the whole graph is
+re-checked (unknown/self edges, cycle, same-layer shared write scope). The
+verify node gains an edge to the new nodes and is re-opened, so the run is
+`unverified` until verify accepts over the new work. `criteria` in the
+extension adds new criterion ids only. At most 2 extend rounds per run
+(`extend_limit_reached`). New nodes get `origin: extend:<round>`.
+
+```sh
+dag-run extend --run R --spec extension.json [--found-by NODE] [--json]
+```
+
+`extension.json`: `{"nodes": [...], "criteria": [{"id","text"}]}` (criteria
+optional). Record `schema` is 2 (adds `carry_base`, `carried_from`,
+`extends`); a schema 1 record still loads.
 
 ## What validation refuses
 

@@ -372,6 +372,181 @@ fn cli_scope_check_exit_codes_allow_deny_and_error() {
 }
 
 #[test]
+fn cli_carry_forward_then_extend_a_round() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let ws = dir.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let spec = format!(
+        r#"{{
+      "goal": "ship export",
+      "workspace": {ws:?},
+      "criteria": [{{"id":"c1","text":"export works"}}],
+      "nodes": [
+        {{"id":"a","prompt":"a","depends_on":[],"write_scope":["src/a/**"]}},
+        {{"id":"b","prompt":"b","depends_on":["a"],"write_scope":["src/b/**"]}},
+        {{"id":"verify","prompt":"v","kind":"verify","read_only":true,"depends_on":["a","b"]}}
+      ]
+    }}"#,
+        ws = ws.to_str().unwrap()
+    );
+    let spec_path = dir.path().join("spec.json");
+    std::fs::write(&spec_path, spec).unwrap();
+    let run = |args: &[&str]| {
+        let out = bin()
+            .args(args)
+            .env("DAG_RUN_STATE_DIR", &state)
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).to_string(),
+            String::from_utf8_lossy(&out.stderr).to_string(),
+        )
+    };
+    let sp = spec_path.to_str().unwrap();
+    // first run, verified
+    let (code, _, err) = run(&[
+        "define",
+        "--spec",
+        sp,
+        "--run",
+        "r1",
+        "--carry-forward",
+        "base1",
+    ]);
+    assert_eq!(code, Some(0), "{err}");
+    for id in ["a", "b", "verify"] {
+        let h = state.join("r1/handoff").join(format!("{id}.md"));
+        std::fs::create_dir_all(h.parent().unwrap()).unwrap();
+        std::fs::write(&h, "done").unwrap();
+    }
+    for id in ["a", "b"] {
+        let (code, _, err) = run(&[
+            "settle",
+            "--run",
+            "r1",
+            "--node",
+            id,
+            "--outcome",
+            "accepted",
+        ]);
+        assert_eq!(code, Some(0), "{err}");
+    }
+    let (code, _, err) = run(&[
+        "settle",
+        "--run",
+        "r1",
+        "--node",
+        "verify",
+        "--outcome",
+        "accepted",
+        "--criteria",
+        "c1=met",
+    ]);
+    assert_eq!(code, Some(0), "{err}");
+
+    // extend the verified run: a new node and a new criterion; verify is re-opened over it
+    let ext_path = dir.path().join("ext.json");
+    std::fs::write(
+        &ext_path,
+        r#"{"criteria":[{"id":"c2","text":"docs updated"}],
+            "nodes":[{"id":"c","prompt":"c","depends_on":["a"],"write_scope":["src/c/**"]}]}"#,
+    )
+    .unwrap();
+    let (code, out, err) = run(&[
+        "extend",
+        "--run",
+        "r1",
+        "--spec",
+        ext_path.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(code, Some(0), "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["round"], 1);
+    assert_eq!(v["added"], serde_json::json!(["c"]));
+    assert_eq!(v["verdict"]["state"], "unverified");
+    let (_, out, _) = run(&["status", "--run", "r1", "--json"]);
+    let status: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(status["extends"], serde_json::json!([["c"]]));
+    let (_, out, _) = run(&["ready", "--run", "r1", "--json"]);
+    let ready: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(ready[0]["id"], "c", "{out}");
+
+    let h = state.join("r1/handoff/c.md");
+    std::fs::create_dir_all(h.parent().unwrap()).unwrap();
+    std::fs::write(&h, "c done").unwrap();
+    let (code, _, err) = run(&[
+        "settle",
+        "--run",
+        "r1",
+        "--node",
+        "c",
+        "--outcome",
+        "accepted",
+    ]);
+    assert_eq!(code, Some(0), "{err}");
+    let (code, _, err) = run(&[
+        "settle",
+        "--run",
+        "r1",
+        "--node",
+        "verify",
+        "--outcome",
+        "accepted",
+        "--criteria",
+        "c1=met,c2=met",
+    ]);
+    assert_eq!(code, Some(0), "{err}");
+    let (_, out, _) = run(&["verdict", "--run", "r1", "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["state"], "verified", "{out}");
+
+    // second run at the same base carries a, b and c; verify runs again
+    let (code, out, err) = run(&[
+        "define",
+        "--spec",
+        sp,
+        "--run",
+        "r2",
+        "--carry-forward",
+        "base1",
+        "--json",
+    ]);
+    assert_eq!(code, Some(0), "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let carried: Vec<&str> = v["carry_forward"]["carried"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(carried, vec!["a", "b"], "{out}");
+    assert_eq!(v["carried"][0]["from_run"], "r1");
+    let refused: Vec<&str> = v["carry_forward"]["not_carried"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["reason"].as_str().unwrap())
+        .collect();
+    assert_eq!(refused, vec!["verify_runs_again"], "{out}");
+    let (_, out, _) = run(&["ready", "--run", "r2", "--json"]);
+    let ready: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let ids: Vec<&str> = ready
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec!["verify"]);
+    let (_, out, _) = run(&["status", "--run", "r2", "--json"]);
+    let status: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(status["carried"][0]["id"], "a");
+    assert_eq!(status["carry_base"], "base1");
+}
+
+#[test]
 fn cli_executor_binds_each_child_to_its_run_and_node() {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("state");

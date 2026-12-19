@@ -72,6 +72,19 @@ dispatch. Add `--verify-workspace` to `settle` to print a warning naming files
 changed since dispatch that fall outside the node's `write_scope`; warning
 only, the settle still lands. Treat it as a pointer to read the handoff.
 
+`define --carry-forward BASE` re-runs a goal at the same base: nodes whose
+id, prompt, write_scope, depends_on and role are unchanged, were accepted in
+an earlier run of the same goal and workspace at that base, and whose handoff
+still exists are recorded `carried` and never handed out; the verify node runs
+again over them, and a node whose parent runs again runs again too. Read the
+`carry_forward` report (`carried`, `not_carried` with reasons).
+
+`extend --run R --spec FILE` adds one round of work nodes to a verified run
+when the goal check found work missing (max 2 rounds). New nodes may depend on
+satisfied nodes and on each other; the verify node is re-opened over them, so
+the run is `unverified` until it accepts again. Add new criterion ids in the
+same file (`criteria`) only.
+
 `run --auto-accept` executes ready nodes in a batch (default `--max-parallel 4`)
 with a fixed-argv executor — default `hermes -z {prompt} -m <lane model>
 --provider <p> --reasoning <e>` — writes stdout/stderr to the handoff, accepts

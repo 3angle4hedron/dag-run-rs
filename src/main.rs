@@ -5,8 +5,8 @@ use clap::{Parser, Subcommand};
 use serde_json::json;
 
 use dag_run::{
-    define, dispatch_nodes, load, ready, render_status, repair, run_ready, settle, spec::validate,
-    state, verdict, RunRecord, Spec,
+    define, define_with_carry, dispatch_nodes, extend, load, ready, render_status, repair,
+    run_ready, settle, spec::validate, state, verdict, Extension, RunRecord, Spec,
 };
 
 #[derive(Parser)]
@@ -35,6 +35,21 @@ enum Command {
         spec: String,
         #[arg(long)]
         run: Option<String>,
+        /// Base revision (commit sha or tag): carry accepted nodes forward
+        /// from an earlier run of the same goal, workspace and base.
+        #[arg(long)]
+        carry_forward: Option<String>,
+    },
+    /// Add a round of nodes to a run whose every node passed (at most 2).
+    Extend {
+        #[arg(long)]
+        run: String,
+        /// JSON file: {nodes:[...], criteria:[...]} (criteria optional, new ids only).
+        #[arg(long)]
+        spec: String,
+        /// The node whose check found the missing work (default: the verify node).
+        #[arg(long)]
+        found_by: Option<String>,
     },
     /// Show the run: nodes, statuses, ready set and verdict.
     Status {
@@ -196,16 +211,60 @@ fn run(cli: &Cli) -> Result<ExitCode, String> {
                 Ok(ExitCode::from(2))
             }
         }
-        Command::Define { spec, run } => {
+        Command::Define {
+            spec,
+            run,
+            carry_forward,
+        } => {
             let s = read_spec(spec)?;
-            let rec = define(&s, run.as_deref())?;
+            let (rec, carry) = define_with_carry(&s, run.as_deref(), carry_forward.as_deref())?;
             if cli.json {
-                Ok(print_json(
-                    &json!({"run": rec.run, "state_dir": state::run_dir(&rec.run).to_string_lossy()}),
-                ))
+                let mut payload = json!({
+                    "run": rec.run,
+                    "state_dir": state::run_dir(&rec.run).to_string_lossy(),
+                    "carry_forward": carry,
+                });
+                if carry_forward.is_some() {
+                    payload["carried"] = json!(carry.carried);
+                }
+                Ok(print_json(&payload))
             } else {
                 println!("defined run {} ({} nodes)", rec.run, rec.nodes.len());
+                if carry_forward.is_some() {
+                    println!("{}", render_carry(&carry));
+                }
                 print!("{}", render_status(&rec));
+                Ok(ExitCode::SUCCESS)
+            }
+        }
+        Command::Extend {
+            run,
+            spec,
+            found_by,
+        } => {
+            let raw = std::fs::read_to_string(spec).map_err(|e| format!("read {spec}: {e}"))?;
+            let ext: Extension =
+                serde_json::from_str(&raw).map_err(|e| format!("parse extension: {e}"))?;
+            let rec = state::with_lock(run, || {
+                let mut rec = load(run)?;
+                extend(&mut rec, &ext.nodes, &ext.criteria, found_by.as_deref())?;
+                state::save(&rec)?;
+                Ok(rec)
+            })?;
+            if cli.json {
+                Ok(print_json(&json!({
+                    "run": run,
+                    "round": rec.extends.len(),
+                    "added": rec.extends.last(),
+                    "verdict": verdict(&rec),
+                })))
+            } else {
+                let added = rec.extends.last().cloned().unwrap_or_default();
+                println!(
+                    "{run}: extend round {} added {} (verify re-opened)",
+                    rec.extends.len(),
+                    added.join(", ")
+                );
                 Ok(ExitCode::SUCCESS)
             }
         }
@@ -453,6 +512,20 @@ fn run(cli: &Cli) -> Result<ExitCode, String> {
 }
 
 fn status_payload(rec: &RunRecord) -> serde_json::Value {
+    let carried: Vec<serde_json::Value> = rec
+        .nodes
+        .iter()
+        .filter(|n| n.status == "carried")
+        .map(|n| {
+            let from = n.carried_from.clone().unwrap_or_default();
+            json!({
+                "id": n.spec.id,
+                "from_run": from.run,
+                "reason": from.reason,
+                "handoff": from.handoff,
+            })
+        })
+        .collect();
     json!({
         "run": rec.run,
         "goal": rec.goal,
@@ -460,6 +533,39 @@ fn status_payload(rec: &RunRecord) -> serde_json::Value {
         "closed": rec.closed,
         "verdict": verdict(rec),
         "ready": ready(rec).iter().map(|n| n.spec.id.clone()).collect::<Vec<_>>(),
+        "carried": carried,
+        "extends": rec.extends,
+        "carry_base": rec.carry_base,
         "record": rec,
     })
+}
+
+fn render_carry(carry: &dag_run::CarryReport) -> String {
+    if carry.carried.is_empty() {
+        let why = carry
+            .not_carried
+            .iter()
+            .map(|n| format!("{}={}", n.id, n.reason))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return format!("carry_forward {}: carried nothing ({why})\n", carry.base);
+    }
+    let carried = carry
+        .carried
+        .iter()
+        .map(|c| c.id.clone())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let refused = carry
+        .not_carried
+        .iter()
+        .map(|n| format!("{}={}", n.id, n.reason))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "carry_forward {}: carried {} from run {} ({carried}); not carried: {refused}\n",
+        carry.base,
+        carry.carried.len(),
+        carry.from_run
+    )
 }

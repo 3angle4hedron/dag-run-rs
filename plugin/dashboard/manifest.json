@@ -1,0 +1,33 @@
+{
+  "name": "dag-run",
+  "label": "DAG Runs",
+  "description": "Run a goal as a graph of small nodes: parallel ready nodes, write-scope isolation, repair failed nodes, verify with a separate node",
+  "icon": "Workflow",
+  "version": "0.1.0",
+  "tab": {
+    "path": "/dag-run"
+  },
+  "sidebar": {
+    "group": "tools",
+    "category": "orchestration",
+    "icon": "type-hierarchy",
+    "label": "DAG Runs",
+    "panel": "right",
+    "order": 85
+  },
+  "entry": "dist/index.js",
+  "api": "plugin_api.py",
+  "auto": {
+    "description": "Plan and run a multi-part goal as a DAG of small nodes: parallel ready nodes, write-scope isolation, repair failed nodes, verify with a separate node",
+    "intent": "run a big multi-part job as a graph of nodes with a separate verify step and repair before reporting",
+    "always": false,
+    "triggers": [
+      "dag",
+      "dag run",
+      "parallel nodes",
+      "dependency graph",
+      "verify node",
+      "repair node"
+    ]
+  }
+}

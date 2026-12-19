@@ -110,6 +110,16 @@ class GuardHook(unittest.TestCase):
         os.environ["DAG_RUN_GUARD"] = "0"
         self.assertIsNone(plugin._pre_tool_call("write_file", {"path": "README.md"}))
 
+    def test_settle_passes_verify_workspace_only_when_asked(self) -> None:
+        bin_path = Path(self.tmp.name) / "echo-bin"
+        bin_path.write_text("#!/bin/sh\nprintf '%s\\n' \"$*\"\n")
+        bin_path.chmod(bin_path.stat().st_mode | stat.S_IEXEC)
+        os.environ["DAG_RUN_BIN"] = str(bin_path)
+        args = {"action": "settle", "run": "r1", "node": "a", "outcome": "accepted"}
+        self.assertNotIn("--verify-workspace", plugin.dag_run_tool(args))
+        out = plugin.dag_run_tool({**args, "verify_workspace": True})
+        self.assertIn("--verify-workspace", out)
+
     def test_register_installs_the_hook(self) -> None:
         hooks: dict[str, object] = {}
 

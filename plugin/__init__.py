@@ -33,7 +33,7 @@ from typing import Any
 USAGE = (
     "Usage: /dag-run [validate --spec FILE | define --spec FILE [--run ID] | status [--run ID] | "
     "ready [--run ID] | settle --run R --node N --outcome accepted|failed|blocked [--note T] "
-    "[--criteria c1=met,c2=unmet] | report --run R --node N [--note T] | repair --run R --node N "
+    "[--criteria c1=met,c2=unmet] [--verify-workspace] | report --run R --node N [--note T] | repair --run R --node N "
     "[--strategy T] | verdict [--run R] | runs | run --spec FILE|--run ID --auto-accept]\n"
     "The JSON spec: {goal, criteria:[{id,text}], max_repair_cycles, nodes:[{id, prompt, category, role, "
     "depends_on, write_scope, read_only, kind}]}"
@@ -130,6 +130,8 @@ def dag_run_tool(args: Any, **kwargs: Any) -> str:
             tokens += ["--note", str(args["note"])]
         if action == "settle" and args.get("criteria") is not None:
             tokens += ["--criteria", _criteria_arg(args.get("criteria"))]
+        if action == "settle" and args.get("verify_workspace"):
+            tokens.append("--verify-workspace")
         if action == "repair":
             if args.get("strategy"):
                 tokens += ["--strategy", str(args["strategy"])]

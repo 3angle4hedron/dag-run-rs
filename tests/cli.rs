@@ -262,6 +262,76 @@ fn define_scoped(dir: &std::path::Path, state: &std::path::Path, run: &str) {
 }
 
 #[test]
+fn cli_settle_verify_workspace_warns_but_still_accepts() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    define_scoped(dir.path(), &state, "vw1");
+    let ws = dir.path().join("ws");
+    std::fs::create_dir_all(ws.join("src/a")).unwrap();
+    // ready = dispatch: records the workspace snapshot on node a
+    let out = bin()
+        .args(["ready", "--run", "vw1", "--json"])
+        .env("DAG_RUN_STATE_DIR", &state)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    std::fs::write(ws.join("src/a/ok.rs"), "ok").unwrap();
+    std::fs::write(ws.join("outside.txt"), "sneaky").unwrap();
+    let out = bin()
+        .args([
+            "settle",
+            "--run",
+            "vw1",
+            "--node",
+            "a",
+            "--outcome",
+            "accepted",
+            "--verify-workspace",
+            "--json",
+        ])
+        .env("DAG_RUN_STATE_DIR", &state)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["outcome"], "accepted");
+    assert_eq!(
+        v["workspace"]["out_of_scope"],
+        serde_json::json!(["outside.txt"])
+    );
+    assert_eq!(
+        v["workspace"]["changed"],
+        serde_json::json!(["outside.txt", "src/a/ok.rs"])
+    );
+    // without the flag the payload has no workspace section
+    let out = bin()
+        .args([
+            "settle",
+            "--run",
+            "vw1",
+            "--node",
+            "verify",
+            "--outcome",
+            "failed",
+            "--json",
+        ])
+        .env("DAG_RUN_STATE_DIR", &state)
+        .output()
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(v.get("workspace").is_none());
+}
+
+#[test]
 fn cli_scope_check_exit_codes_allow_deny_and_error() {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("state");

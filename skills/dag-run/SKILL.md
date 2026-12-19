@@ -67,6 +67,11 @@ Node fields: `id`, `prompt`, `category` (lane), `role` (lane), `depends_on`,
 `settle` on the verify node takes criteria: `c1=met,c2=unmet` (or `blocked`,
 `not_checked`). A criterion with no status is `not_checked` and is not met.
 
+`ready` and `run` snapshot the workspace (mtime per file) on each node they
+dispatch. Add `--verify-workspace` to `settle` to print a warning naming files
+changed since dispatch that fall outside the node's `write_scope`; warning
+only, the settle still lands. Treat it as a pointer to read the handoff.
+
 `run --auto-accept` executes ready nodes in a batch (default `--max-parallel 4`)
 with a fixed-argv executor — default `hermes -z {prompt} -m <lane model>
 --provider <p> --reasoning <e>` — writes stdout/stderr to the handoff, accepts

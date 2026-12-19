@@ -209,6 +209,9 @@ pub fn run_ready(
             summary.notes.push("stopped after 200 batches".to_string());
             break;
         }
+        // Snapshot the workspace for nodes about to be dispatched, so a later
+        // `settle --verify-workspace` can name what changed since.
+        state::snapshot_ready(rec)?;
         let nodes = state::dispatch_nodes(rec);
         if nodes.is_empty() {
             break;

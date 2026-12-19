@@ -106,6 +106,24 @@ outside the workspace are not guarded. The hook fails closed: exit 1 (unknown
 run/node), a missing binary or a missing `path` argument blocks the write with
 the reason. `DAG_RUN_GUARD=0` turns the hook off.
 
+## Settle-time workspace diff
+
+`ready` (and `run` before each batch) stores a workspace mtime snapshot on each
+node it dispatches: relative path -> mtime, skipping `.git`, `target`,
+`node_modules`, `.venv` and `__pycache__`, capped at 20,000 files (marked
+`truncated`). `settle --verify-workspace` compares the workspace now with that
+snapshot and warns about changed paths outside the node's `write_scope`:
+
+```sh
+dag-run settle --run R --node a --outcome accepted --verify-workspace [--json]
+```
+
+It is warning only: the node is still settled, and the JSON payload gains a
+`workspace` object (`changed`, `out_of_scope`, `truncated`). A node with no
+snapshot (never dispatched through `ready`/`run`) is an error. Parallel nodes
+in the same layer see each other's in-scope edits, so treat a warning as a
+pointer to read the handoff, not proof of who wrote the file.
+
 ## Test
 
 ```sh

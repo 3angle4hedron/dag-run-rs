@@ -16,7 +16,45 @@ use crate::spec::{validate, Criterion, NodeSpec, Spec};
 pub const DEFAULT_REPAIR_CYCLES: u32 = 2;
 pub const MAX_REPAIR_CYCLES_HARD: u32 = 10;
 
+/// Cap on files recorded in a dispatch snapshot; a larger workspace is marked
+/// `truncated` so the warning names its own blind spot.
+pub const SNAPSHOT_LIMIT: usize = 20_000;
+
+/// Build/VCS noise skipped by the workspace snapshot.
+const SNAPSHOT_SKIP_DIRS: &[&str] = &[".git", "target", "node_modules", ".venv", "__pycache__"];
+
 pub type Result<T> = std::result::Result<T, String>;
+
+/// Workspace file stamps (relative path -> mtime in ns since the epoch) taken
+/// when a node is dispatched, so `settle --verify-workspace` can name what
+/// changed since and whether the change sits outside the node's write_scope.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceSnapshot {
+    #[serde(default)]
+    pub taken_at: u64,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub files: BTreeMap<String, u64>,
+}
+
+impl WorkspaceSnapshot {
+    pub fn is_taken(&self) -> bool {
+        self.taken_at != 0
+    }
+}
+
+/// Result of comparing the workspace with a node's dispatch snapshot.
+/// Warning only: nothing here changes a node's status.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WorkspaceDiff {
+    /// Paths created, modified or deleted since the node's snapshot.
+    pub changed: Vec<String>,
+    /// Changed paths the node's write_scope does not cover.
+    pub out_of_scope: Vec<String>,
+    /// True when either snapshot hit `SNAPSHOT_LIMIT`.
+    pub truncated: bool,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NodeState {
@@ -40,6 +78,9 @@ pub struct NodeState {
     pub criteria: BTreeMap<String, String>,
     #[serde(default)]
     pub updated_at: u64,
+    /// Workspace snapshot taken when this node was first ready for dispatch.
+    #[serde(default)]
+    pub snapshot: WorkspaceSnapshot,
 }
 
 fn default_origin() -> String {
@@ -265,6 +306,7 @@ pub fn define(spec: &Spec, run: Option<&str>) -> Result<RunRecord> {
             strategy: String::new(),
             criteria: BTreeMap::new(),
             updated_at: now(),
+            snapshot: WorkspaceSnapshot::default(),
         })
         .collect();
     let rec = RunRecord {
@@ -327,6 +369,117 @@ pub fn ready(rec: &RunRecord) -> Vec<&NodeState> {
         .filter(|n| n.status == "pending")
         .filter(|n| n.spec.depends_on.iter().all(|d| satisfied(rec, d)))
         .collect()
+}
+
+/// Snapshot the workspace now: relative path -> mtime (ns). Skips VCS/build
+/// noise and stops at `SNAPSHOT_LIMIT` files, marking the result truncated.
+pub fn snapshot_workspace(workspace: &str) -> WorkspaceSnapshot {
+    let mut snap = WorkspaceSnapshot {
+        taken_at: now(),
+        truncated: false,
+        files: BTreeMap::new(),
+    };
+    let root = Path::new(workspace);
+    walk_workspace(root, root, &mut snap);
+    snap
+}
+
+fn walk_workspace(root: &Path, dir: &Path, snap: &mut WorkspaceSnapshot) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for p in paths {
+        if snap.files.len() >= SNAPSHOT_LIMIT {
+            snap.truncated = true;
+            return;
+        }
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let Ok(meta) = std::fs::symlink_metadata(&p) else {
+            continue;
+        };
+        if meta.is_dir() {
+            if SNAPSHOT_SKIP_DIRS.contains(&name) {
+                continue;
+            }
+            walk_workspace(root, &p, snap);
+        } else if let Ok(rel) = p.strip_prefix(root) {
+            let stamp = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos() as u64)
+                .unwrap_or(0);
+            snap.files
+                .insert(rel.to_string_lossy().replace('\\', "/"), stamp);
+        }
+    }
+}
+
+/// Record the workspace snapshot on every ready node that has none yet.
+/// Called at dispatch: CLI `ready` and `run` before spawning a batch.
+pub fn snapshot_ready(rec: &mut RunRecord) -> Result<usize> {
+    let ids: Vec<String> = ready(rec)
+        .into_iter()
+        .filter(|n| !n.snapshot.is_taken())
+        .map(|n| n.spec.id.clone())
+        .collect();
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let snap = snapshot_workspace(&rec.workspace);
+    for id in &ids {
+        if let Some(n) = rec.nodes.iter_mut().find(|n| &n.spec.id == id) {
+            n.snapshot = snap.clone();
+        }
+    }
+    Ok(ids.len())
+}
+
+/// Compare the workspace now with the snapshot taken when `node_id` was
+/// dispatched. `out_of_scope` names changed paths the node's write_scope does
+/// not cover. Warning only: the caller prints it, no status changes.
+pub fn verify_workspace(rec: &RunRecord, node_id: &str) -> Result<WorkspaceDiff> {
+    let node = rec
+        .nodes
+        .iter()
+        .find(|n| n.spec.id == node_id)
+        .ok_or_else(|| format!("run `{}` has no node `{node_id}`", rec.run))?;
+    if !node.snapshot.is_taken() {
+        return Err(format!(
+            "node `{node_id}` has no dispatch snapshot; run `ready` or `run` first"
+        ));
+    }
+    let current = snapshot_workspace(&rec.workspace);
+    let mut changed: BTreeSet<String> = BTreeSet::new();
+    for (path, stamp) in &current.files {
+        match node.snapshot.files.get(path) {
+            Some(old) if old == stamp => {}
+            _ => {
+                changed.insert(path.clone());
+            }
+        }
+    }
+    for path in node.snapshot.files.keys() {
+        if !current.files.contains_key(path) {
+            changed.insert(path.clone());
+        }
+    }
+    let changed: Vec<String> = changed.into_iter().collect();
+    let mut out_of_scope: Vec<String> = Vec::new();
+    for rel in &changed {
+        let abs = Path::new(&rec.workspace).join(rel);
+        let decision = crate::guard::check(rec, node_id, &abs.to_string_lossy())?;
+        if !decision.allowed {
+            out_of_scope.push(rel.clone());
+        }
+    }
+    Ok(WorkspaceDiff {
+        changed,
+        out_of_scope,
+        truncated: node.snapshot.truncated || current.truncated,
+    })
 }
 
 /// Nodes whose dependencies succeeded but that are waiting on a non-satisfied
@@ -506,6 +659,7 @@ pub fn repair(
         strategy: strategy_text,
         criteria: BTreeMap::new(),
         updated_at: now(),
+        snapshot: WorkspaceSnapshot::default(),
     };
     rec.nodes.push(node);
     Ok(new_id)
@@ -841,6 +995,100 @@ mod tests {
         let v = verdict(&rec);
         assert!(v.unmet_criteria.contains(&"c2=not_checked".to_string()));
         assert_eq!(v.state, "needs_repair");
+    }
+
+    fn ws_record(dir: &tempfile::TempDir, run: &str) -> (RunRecord, PathBuf) {
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(ws.join("src/a")).unwrap();
+        std::fs::create_dir_all(ws.join("src/b")).unwrap();
+        std::fs::create_dir_all(ws.join("target")).unwrap();
+        std::fs::create_dir_all(ws.join(".git")).unwrap();
+        std::fs::write(ws.join("src/a/old.txt"), "old").unwrap();
+        std::fs::write(ws.join("src/b/keep.txt"), "keep").unwrap();
+        std::fs::write(ws.join("README.md"), "readme").unwrap();
+        std::fs::write(ws.join("target/noise.bin"), "noise").unwrap();
+        std::fs::write(ws.join(".git/HEAD"), "ref").unwrap();
+        let mut spec = base_spec();
+        spec.workspace = Some(ws.to_string_lossy().to_string());
+        let rec = define(&spec, Some(run)).unwrap();
+        (rec, ws)
+    }
+
+    #[test]
+    fn verify_workspace_names_changes_and_out_of_scope_paths_since_dispatch() {
+        let dir = tempfile::tempdir().unwrap();
+        set_state_dir_for_test(dir.path());
+        let (mut rec, ws) = ws_record(&dir, "ws1");
+        assert_eq!(snapshot_ready(&mut rec).unwrap(), 2);
+        assert_eq!(
+            snapshot_ready(&mut rec).unwrap(),
+            0,
+            "snapshot is taken once"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        std::fs::write(ws.join("src/a/old.txt"), "changed").unwrap();
+        std::fs::write(ws.join("src/a/new.txt"), "new").unwrap();
+        std::fs::write(ws.join("README.md"), "edited").unwrap();
+        std::fs::remove_file(ws.join("src/b/keep.txt")).unwrap();
+        // build/VCS noise is skipped by the snapshot, so it never warns
+        std::fs::write(ws.join("target/noise.bin"), "other").unwrap();
+        std::fs::write(ws.join(".git/HEAD"), "moved").unwrap();
+
+        let d = verify_workspace(&rec, "a").unwrap();
+        assert_eq!(
+            d.changed,
+            vec![
+                "README.md".to_string(),
+                "src/a/new.txt".to_string(),
+                "src/a/old.txt".to_string(),
+                "src/b/keep.txt".to_string()
+            ]
+        );
+        assert_eq!(
+            d.out_of_scope,
+            vec!["README.md".to_string(), "src/b/keep.txt".to_string()]
+        );
+        assert!(!d.truncated);
+        // warning only: the record is untouched
+        assert_eq!(
+            rec.nodes.iter().find(|n| n.spec.id == "a").unwrap().status,
+            "pending"
+        );
+    }
+
+    #[test]
+    fn verify_workspace_without_a_snapshot_or_node_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        set_state_dir_for_test(dir.path());
+        let (rec, _ws) = ws_record(&dir, "ws2");
+        let err = verify_workspace(&rec, "a").unwrap_err();
+        assert!(err.contains("no dispatch snapshot"), "{err}");
+        assert!(verify_workspace(&rec, "ghost").is_err());
+    }
+
+    #[test]
+    fn read_only_node_flags_every_workspace_change_and_truncation_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        set_state_dir_for_test(dir.path());
+        let (mut rec, ws) = ws_record(&dir, "ws3");
+        settle(&mut rec, "a", "accepted", None, &[]).unwrap();
+        settle(&mut rec, "b", "accepted", None, &[]).unwrap();
+        assert_eq!(
+            snapshot_ready(&mut rec).unwrap(),
+            1,
+            "verify node snapshotted when ready"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        std::fs::write(ws.join("src/a/old.txt"), "late edit").unwrap();
+        let d = verify_workspace(&rec, "verify").unwrap();
+        assert_eq!(d.out_of_scope, vec!["src/a/old.txt".to_string()]);
+        rec.nodes
+            .iter_mut()
+            .find(|n| n.spec.id == "verify")
+            .unwrap()
+            .snapshot
+            .truncated = true;
+        assert!(verify_workspace(&rec, "verify").unwrap().truncated);
     }
 
     #[test]

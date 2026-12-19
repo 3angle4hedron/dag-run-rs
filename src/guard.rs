@@ -206,6 +206,7 @@ mod tests {
             strategy: String::new(),
             criteria: Default::default(),
             updated_at: 0,
+            snapshot: Default::default(),
         }
     }
 

@@ -68,6 +68,9 @@ enum Command {
         /// `id=met,id2=unmet` for the verify node's criteria.
         #[arg(long)]
         criteria: Option<String>,
+        /// Warn when the workspace changed outside this node's write_scope since dispatch.
+        #[arg(long)]
+        verify_workspace: bool,
     },
     /// Add a repair node for a failed or blocked node.
     Repair {
@@ -218,7 +221,15 @@ fn run(cli: &Cli) -> Result<ExitCode, String> {
         }
         Command::Ready { run } => {
             let run_id = require_run(run)?;
-            let rec = load(&run_id)?;
+            // Dispatching a node: record the workspace snapshot its settle can
+            // later diff against (only written when a snapshot was missing).
+            let rec = state::with_lock(&run_id, || {
+                let mut rec = load(&run_id)?;
+                if state::snapshot_ready(&mut rec)? > 0 {
+                    state::save(&rec)?;
+                }
+                Ok(rec)
+            })?;
             let nodes = dispatch_nodes(&rec);
             if cli.json {
                 Ok(print_json(&nodes))
@@ -273,6 +284,7 @@ fn run(cli: &Cli) -> Result<ExitCode, String> {
             outcome,
             note,
             criteria,
+            verify_workspace,
         } => {
             let crits = parse_criteria_arg(criteria.as_deref())?;
             let rec = state::with_lock(run, || {
@@ -282,12 +294,37 @@ fn run(cli: &Cli) -> Result<ExitCode, String> {
                 Ok(rec)
             })?;
             let v = verdict(&rec);
+            let diff = if *verify_workspace {
+                Some(state::verify_workspace(&rec, node)?)
+            } else {
+                None
+            };
             if cli.json {
-                Ok(print_json(
-                    &json!({"run": run, "node": node, "outcome": outcome, "verdict": v}),
-                ))
+                let mut payload =
+                    json!({"run": run, "node": node, "outcome": outcome, "verdict": v});
+                if let Some(d) = &diff {
+                    payload["workspace"] = json!(d);
+                }
+                Ok(print_json(&payload))
             } else {
                 println!("{run}/{node}: {outcome}; verdict: {}", v.state);
+                if let Some(d) = &diff {
+                    for path in &d.out_of_scope {
+                        println!("  workspace warning: {path} changed outside the write_scope of node {node}");
+                    }
+                    if d.out_of_scope.is_empty() && !d.changed.is_empty() {
+                        println!(
+                            "  workspace: {} changed path(s), all inside the write_scope",
+                            d.changed.len()
+                        );
+                    }
+                    if d.truncated {
+                        println!(
+                            "  workspace warning: snapshot truncated at {} files",
+                            state::SNAPSHOT_LIMIT
+                        );
+                    }
+                }
                 Ok(ExitCode::SUCCESS)
             }
         }

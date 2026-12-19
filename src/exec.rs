@@ -383,6 +383,25 @@ mod tests {
         .unwrap()
     }
 
+    /// Fake executor template: POSIX `sh -c` on unix, a `.cmd` script invoked via
+    /// `cmd /C` on Windows so the test does not depend on a POSIX shell or on
+    /// Windows paths surviving shell escaping.
+    #[cfg_attr(unix, allow(dead_code))]
+    fn fake_executor(dir: &std::path::Path, name: &str, unix: &str, win_body: &str) -> String {
+        #[cfg(unix)]
+        {
+            let _ = (dir, name, win_body);
+            unix.to_string()
+        }
+        #[cfg(windows)]
+        {
+            let _ = unix;
+            let script = dir.join(format!("{name}.cmd"));
+            std::fs::write(&script, format!("@echo off\r\n{win_body}\r\n")).unwrap();
+            format!("cmd /C \"{}\" {{node}} {{handoff}}", script.display())
+        }
+    }
+
     #[test]
     fn runs_ready_nodes_in_parallel_and_accepts_with_criteria() {
         let dir = tempfile::tempdir().unwrap();
@@ -393,8 +412,13 @@ mod tests {
         s.workspace = Some(ws.to_string_lossy().to_string());
         let mut rec = state::define(&s, Some("exec1")).unwrap();
         // Fake executor: write a handoff; verify emits CRITERION lines.
-        let template = "sh -c 'printf \"%s\" {node} > {handoff}; if [ {node} = verify ]; then echo \"CRITERION c1: met\" >> {handoff}; fi'";
-        let summary = run_ready(&mut rec, template, 2, true).unwrap();
+        let template = fake_executor(
+            dir.path(),
+            "fake-criteria",
+            "sh -c 'printf \"%s\" {node} > {handoff}; if [ {node} = verify ]; then echo \"CRITERION c1: met\" >> {handoff}; fi'",
+            ">\"%~2\" echo %~1\r\nif \"%~1\"==\"verify\" echo CRITERION c1: met>>\"%~2\"",
+        );
+        let summary = run_ready(&mut rec, &template, 2, true).unwrap();
         assert_eq!(summary.accepted, 3, "{:?}", summary.notes);
         assert_eq!(summary.failed, 0);
         let v = state::verdict(&rec);
@@ -409,8 +433,13 @@ mod tests {
         let mut s = spec();
         s.workspace = Some(dir.path().to_string_lossy().to_string());
         let mut rec = state::define(&s, Some("exec2")).unwrap();
-        let template = "sh -c 'echo boom >&2; exit 3'";
-        let summary = run_ready(&mut rec, template, 2, true).unwrap();
+        let template = fake_executor(
+            dir.path(),
+            "fake-fail",
+            "sh -c 'echo boom >&2; exit 3'",
+            "echo boom 1>&2\r\nexit /b 3",
+        );
+        let summary = run_ready(&mut rec, template.as_str(), 2, true).unwrap();
         assert_eq!(summary.failed, 2);
         assert_eq!(summary.accepted, 0);
         let node = rec.nodes.iter().find(|n| n.spec.id == "a").unwrap();
@@ -427,8 +456,13 @@ mod tests {
         let mut s = spec();
         s.workspace = Some(dir.path().to_string_lossy().to_string());
         let mut rec = state::define(&s, Some("exec3")).unwrap();
-        let template = "sh -c 'echo ok > {handoff}'";
-        let summary = run_ready(&mut rec, template, 2, false).unwrap();
+        let template = fake_executor(
+            dir.path(),
+            "fake-ok",
+            "sh -c 'echo ok > {handoff}'",
+            "echo ok>\"%~2\"",
+        );
+        let summary = run_ready(&mut rec, &template, 2, false).unwrap();
         assert_eq!(summary.reported, 2);
         assert_eq!(summary.accepted, 0);
         assert!(state::verdict(&rec)

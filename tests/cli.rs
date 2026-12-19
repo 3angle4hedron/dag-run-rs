@@ -205,7 +205,18 @@ fn cli_run_with_fake_executor_verifies_a_two_node_graph() {
     }"#;
     let path = dir.path().join("spec.json");
     std::fs::write(&path, spec).unwrap();
-    let template = "sh -c 'printf ok > {handoff}; if [ {node} = verify ]; then echo CRITERION c1: met >> {handoff}; fi'";
+    #[cfg(unix)]
+    let template = "sh -c 'printf ok > {handoff}; if [ {node} = verify ]; then echo CRITERION c1: met >> {handoff}; fi'".to_string();
+    #[cfg(windows)]
+    let template = {
+        let script = dir.path().join("fake-exec.cmd");
+        std::fs::write(
+            &script,
+            "@echo off\r\n>\"%~2\" echo ok\r\nif \"%~1\"==\"verify\" echo CRITERION c1: met>>\"%~2\"\r\n",
+        )
+        .unwrap();
+        format!("cmd /C \"{}\" {{node}} {{handoff}}", script.display())
+    };
     let out = bin()
         .args([
             "run",
@@ -214,7 +225,7 @@ fn cli_run_with_fake_executor_verifies_a_two_node_graph() {
             "--run",
             "cli2",
             "--exec",
-            template,
+            template.as_str(),
             "--auto-accept",
             "--json",
         ])

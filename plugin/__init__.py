@@ -5,6 +5,10 @@ Surfaces:
 * tool ``dag_run`` (action: validate|define|status|ready|settle|report|repair|verdict|run)
 * slash command ``/dag-run <action> ...``
 * CLI subcommand ``hermes dag-run ...`` (passthrough to the Rust binary)
+* ``pre_tool_call`` hook: a child bound by ``DAG_RUN_BINDING=<run>/<node>``
+  (set by ``dag-run run --exec``) may not ``write_file``/``patch`` a path its
+  node's write_scope does not cover; ``dag-run scope-check`` decides, and any
+  check failure blocks (fail closed). ``DAG_RUN_GUARD=0`` turns it off.
 
 Thin glue: the Rust binary ``dag-run`` keeps the run record, validates edges
 and write scopes, derives the ready set and the verdict, and (for ``run``)
@@ -166,6 +170,65 @@ def _slash(raw_args: str = "") -> str:
     return f"dag-run: unknown action {tokens[0]}\n{USAGE}"
 
 
+BINDING_ENV = "DAG_RUN_BINDING"
+GUARD_ENV = "DAG_RUN_GUARD"
+WRITE_TOOLS = ("write_file", "patch")
+
+
+def _binding() -> tuple[str, str] | None:
+    raw = os.environ.get(BINDING_ENV, "").strip()
+    if "/" not in raw:
+        return None
+    run, node = (part.strip() for part in raw.split("/", 1))
+    return (run, node) if run and node else None
+
+
+def _scope_reason(text: str) -> str:
+    try:
+        data = json.loads(text)
+    except (ValueError, TypeError):
+        return text.strip()
+    if isinstance(data, dict) and isinstance(data.get("reason"), str):
+        return data["reason"]
+    return text.strip()
+
+
+def _pre_tool_call(tool_name: str = "", args: Any = None, **_: Any) -> dict[str, str] | None:
+    """Block a bound node's write_file/patch when scope-check denies it (None = allow)."""
+    if tool_name not in WRITE_TOOLS:
+        return None
+    if os.environ.get(GUARD_ENV, "1").strip().lower() in ("0", "false", "off"):
+        return None
+    binding = _binding()
+    if binding is None:
+        return None
+    run, node = binding
+    path = args.get("path") if isinstance(args, dict) else None
+    if not isinstance(path, str) or not path.strip():
+        return {
+            "action": "block",
+            "message": (
+                f"dag-run write-scope guard: node `{node}` of run `{run}` is bound "
+                f"but this {tool_name} call has no `path`; refusing the write"
+            ),
+        }
+    code, text = run_binary(
+        ["scope-check", "--run", run, "--node", node, "--path", path, "--json"], timeout=15
+    )
+    if code == 0:
+        return None
+    if code == 2:
+        reason = _scope_reason(text) or "denied"
+        return {"action": "block", "message": f"dag-run write-scope guard: {reason}"}
+    return {
+        "action": "block",
+        "message": (
+            f"dag-run write-scope guard: scope-check failed (exit {code}) for node `{node}` "
+            f"of run `{run}`; refusing the write: {text.strip() or 'no output'}"
+        ),
+    }
+
+
 def _cli_setup(parser: Any) -> None:
     parser.add_argument("rest", nargs=argparse.REMAINDER, help="validate|define|status|ready|settle|report|repair|verdict|runs|run ...")
 
@@ -232,5 +295,9 @@ def register(ctx: Any) -> None:
     )
     try:
         ctx.register_tool("dag_run", "dag_run", SCHEMA, dag_run_tool, description=SCHEMA["description"])
+    except Exception:
+        pass
+    try:
+        ctx.register_hook("pre_tool_call", _pre_tool_call)
     except Exception:
         pass

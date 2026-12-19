@@ -232,3 +232,97 @@ fn cli_run_with_fake_executor_verifies_a_two_node_graph() {
     assert_eq!(payload["verdict"]["state"], "verified");
     assert_eq!(payload["summary"]["accepted"], 3);
 }
+
+fn define_scoped(dir: &std::path::Path, state: &std::path::Path, run: &str) {
+    let ws = dir.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let spec = format!(
+        r#"{{
+      "goal": "scoped",
+      "workspace": {ws:?},
+      "nodes": [
+        {{"id":"a","prompt":"a","depends_on":[],"write_scope":["src/a/**"]}},
+        {{"id":"verify","prompt":"v","kind":"verify","read_only":true,"depends_on":["a"]}}
+      ]
+    }}"#,
+        ws = ws.to_str().unwrap()
+    );
+    let path = dir.join("scoped.json");
+    std::fs::write(&path, spec).unwrap();
+    let out = bin()
+        .args(["define", "--spec", path.to_str().unwrap(), "--run", run])
+        .env("DAG_RUN_STATE_DIR", state)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn cli_scope_check_exit_codes_allow_deny_and_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    define_scoped(dir.path(), &state, "sc1");
+    let check = |node: &str, path: &str| {
+        bin()
+            .args([
+                "scope-check",
+                "--run",
+                "sc1",
+                "--node",
+                node,
+                "--path",
+                path,
+                "--json",
+            ])
+            .env("DAG_RUN_STATE_DIR", &state)
+            .output()
+            .unwrap()
+    };
+    assert_eq!(check("a", "src/a/x.rs").status.code(), Some(0));
+    let denied = check("a", "src/b/x.rs");
+    assert_eq!(denied.status.code(), Some(2));
+    let v: serde_json::Value = serde_json::from_slice(&denied.stdout).unwrap();
+    assert_eq!(v["allowed"], false);
+    assert_eq!(check("verify", "src/a/x.rs").status.code(), Some(2));
+    assert_eq!(check("ghost", "src/a/x.rs").status.code(), Some(1));
+    let missing = bin()
+        .args(["scope-check", "--run", "nope", "--node", "a", "--path", "x"])
+        .env("DAG_RUN_STATE_DIR", &state)
+        .output()
+        .unwrap();
+    assert_eq!(
+        missing.status.code(),
+        Some(1),
+        "unknown run must not read as allowed"
+    );
+}
+
+#[test]
+fn cli_executor_binds_each_child_to_its_run_and_node() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    define_scoped(dir.path(), &state, "sc2");
+    let out = bin()
+        .args([
+            "run",
+            "--run",
+            "sc2",
+            "--exec",
+            "sh -c 'printf %s \"$DAG_RUN_BINDING\" > {handoff}'",
+            "--auto-accept",
+        ])
+        .env("DAG_RUN_STATE_DIR", &state)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let a = std::fs::read_to_string(state.join("sc2/handoff/a.md")).unwrap();
+    assert!(a.starts_with("sc2/a"), "{a}");
+}

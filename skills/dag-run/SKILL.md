@@ -76,7 +76,10 @@ criteria from `CRITERION <id>: <status>` lines in its handoff.
 ## Rules
 
 - Report the goal met only when `verdict` says `verified`.
-- Two nodes that can run at the same time never share a write scope.
+- Two nodes that can run at the same time never share a write scope. A child
+  bound by `DAG_RUN_BINDING` (set by `run --exec`) has `write_file`/`patch`
+  outside its `write_scope` blocked by the pre_tool_call hook; check by hand
+  with `dag-run scope-check --run R --node N --path P`.
 - Write each node prompt self-contained: TASK, DELIVERABLE, SCOPE, VERIFY, STOP
   WHEN. `depends_on` orders; data moves through handoff files.
 - End every run with one `kind=verify` node that depends on every producer and

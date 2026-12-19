@@ -86,10 +86,31 @@ the lane comes from `lane-router` when installed. Exit 0 marks a node
 with the stderr tail as its note; a verify node's criteria come from
 `CRITERION <id>: <status>` lines in its handoff.
 
+## Runtime write-scope guard
+
+Validation refuses overlapping scopes at define time; `dag-run scope-check`
+enforces them at write time. The executor sets `DAG_RUN_BINDING=<run>/<node>`
+on every child it starts, and the plugin's `pre_tool_call` hook asks
+`scope-check` before each `write_file` / `patch`:
+
+```sh
+dag-run scope-check --run R --node N --path P [--json]   # exit 0 allow, 2 deny, 1 error
+```
+
+Inside the run workspace a node may write only paths covered by its
+`write_scope` (globs: `*` and `?` stay inside one directory, `**` crosses
+directories; a bare directory entry covers its tree; symlinks are resolved
+first). A `read_only` node, or one with no scope, may write only its own
+handoff file; any other file under the run state directory is refused. Paths
+outside the workspace are not guarded. The hook fails closed: exit 1 (unknown
+run/node), a missing binary or a missing `path` argument blocks the write with
+the reason. `DAG_RUN_GUARD=0` turns the hook off.
+
 ## Test
 
 ```sh
 cargo test --locked
+python3 -m unittest tests/test_plugin_scope_guard.py
 ```
 
 ## Clean room

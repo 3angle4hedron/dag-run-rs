@@ -8,6 +8,9 @@ use std::process::Command;
 
 use crate::state::{self, DispatchNode, Result, RunRecord};
 
+/// Env var the executor sets on every child: `<run>/<node>`.
+pub const BINDING_ENV: &str = "DAG_RUN_BINDING";
+
 /// Split a template into argv words. Single or double quotes group a word;
 /// there is no expansion, escape processing or shell operator.
 pub fn split_template(template: &str) -> Vec<String> {
@@ -128,7 +131,13 @@ pub struct RunSummary {
     pub notes: Vec<String>,
 }
 
-fn run_one(node: &DispatchNode, template: &str, goal: &str, cwd: &str) -> (String, bool, String) {
+fn run_one(
+    node: &DispatchNode,
+    template: &str,
+    goal: &str,
+    cwd: &str,
+    run: &str,
+) -> (String, bool, String) {
     let argv = build_argv(node, template, goal);
     if argv.is_empty() {
         return (node.id.clone(), false, "empty executor argv".to_string());
@@ -136,6 +145,8 @@ fn run_one(node: &DispatchNode, template: &str, goal: &str, cwd: &str) -> (Strin
     let result = Command::new(&argv[0])
         .args(&argv[1..])
         .current_dir(cwd)
+        // Binds the child to its node for the write-scope guard hook.
+        .env(BINDING_ENV, format!("{run}/{}", node.id))
         .output();
     match result {
         Ok(out) => {
@@ -214,6 +225,7 @@ pub fn run_ready(
             summary.batches += 1;
             let workspace = rec.workspace.clone();
             let goal = rec.goal.clone();
+            let run = rec.run.clone();
             let results: Vec<(String, bool, String)> = std::thread::scope(|scope| {
                 let handles: Vec<_> = chunk
                     .iter()
@@ -221,7 +233,8 @@ pub fn run_ready(
                         let template = template.to_string();
                         let goal = goal.clone();
                         let workspace = workspace.clone();
-                        scope.spawn(move || run_one(n, &template, &goal, &workspace))
+                        let run = run.clone();
+                        scope.spawn(move || run_one(n, &template, &goal, &workspace, &run))
                     })
                     .collect();
                 handles

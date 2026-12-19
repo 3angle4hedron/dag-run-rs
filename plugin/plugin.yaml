@@ -9,7 +9,8 @@ kind: standalone
 requires_hermes: ">=0.21.0"
 provides_tools:
   - dag_run
-provides_hooks: []
+provides_hooks:
+  - pre_tool_call
 auto:
   description: "Plan and run a multi-part goal as a DAG of small nodes: parallel ready nodes, write-scope isolation, repair failed nodes, verify with a separate node."
   intent: run a big multi-part job as a graph of nodes with a separate verify step and repair before reporting

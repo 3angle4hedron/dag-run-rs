@@ -30,11 +30,12 @@
       "dag-run repair --run R --node N [--strategy T] [--prompt T]",
       "dag-run verdict [--run ID] [--json]",
       "dag-run runs",
-      "dag-run run [--spec FILE|--run ID] [--max-parallel N] [--exec TEMPLATE] [--auto-accept] [--json]"
+      "dag-run run [--spec FILE|--run ID] [--max-parallel N] [--exec TEMPLATE] [--auto-accept] [--json]",
+      "dag-run scope-check --run R --node N --path P [--json]"
     ],
     "http": "none",
     "plugins": [
-      "dag-run: tool dag_run, slash /dag-run, CLI hermes dag-run"
+      "dag-run: tool dag_run, slash /dag-run, CLI hermes dag-run, pre_tool_call write-scope guard (DAG_RUN_BINDING)"
     ]
   },
   "health_check": "dag-run runs --json",

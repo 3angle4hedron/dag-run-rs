@@ -85,6 +85,15 @@ enum Command {
         #[arg(long)]
         run: Option<String>,
     },
+    /// Ask whether a node may write a path (exit 0 allowed, 2 denied, 1 error).
+    ScopeCheck {
+        #[arg(long)]
+        run: String,
+        #[arg(long)]
+        node: String,
+        #[arg(long)]
+        path: String,
+    },
     /// List runs.
     Runs,
     /// Execute ready nodes in parallel until nothing more can start.
@@ -320,6 +329,26 @@ fn run(cli: &Cli) -> Result<ExitCode, String> {
                 }
                 Ok(ExitCode::SUCCESS)
             }
+        }
+        Command::ScopeCheck { run, node, path } => {
+            let rec = load(run)?;
+            let d = dag_run::guard::check(&rec, node, path)?;
+            if cli.json {
+                let _ = print_json(
+                    &json!({"run": run, "node": node, "path": path, "allowed": d.allowed, "reason": d.reason}),
+                );
+            } else {
+                println!(
+                    "{}: {}",
+                    if d.allowed { "allowed" } else { "denied" },
+                    d.reason
+                );
+            }
+            Ok(if d.allowed {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(2)
+            })
         }
         Command::Runs => {
             let runs = state::list_runs();

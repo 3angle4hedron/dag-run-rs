@@ -2,6 +2,7 @@
 //! parallel, failed nodes are repaired, a separate verify node checks the goal.
 
 pub mod exec;
+pub mod guard;
 pub mod lane;
 pub mod spec;
 pub mod state;

@@ -7,7 +7,7 @@
   "who_uses_it": [
     "Hermes Agent parents running multi-part goals",
     "subagents as node executors",
-    "the Hermes stack (stack.json part, binary + skill + plugin)"
+    "the Lobotomy stack (stack.json part, binary + skill + plugin)"
   ],
   "inputs": [
     "a JSON spec: goal, criteria, max_repair_cycles, nodes (id, prompt, category, role, depends_on, write_scope, read_only, kind)",
@@ -47,8 +47,8 @@
     "optional: hermes CLI (default executor for dag-run run)"
   ],
   "used_by": [
-    "hermes-stack (stack.json part)"
+    "lobotomy-stack (stack.json part)"
   ],
   "license": "MIT OR Apache-2.0",
-  "repo": "https://github.com/Hermes-cli-rs/dag-run-rs"
+  "repo": "https://github.com/Lobotomy-Labs/dag-run-rs"
 }

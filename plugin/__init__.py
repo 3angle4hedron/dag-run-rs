@@ -42,7 +42,7 @@ USAGE = (
 
 INSTALL_HOWTO = (
     "dag-run binary not found. Install it:\n"
-    "  curl -fsSL https://raw.githubusercontent.com/Hermes-cli-rs/dag-run-rs/main/install.sh | sh\n"
+    "  curl -fsSL https://raw.githubusercontent.com/Lobotomy-Labs/dag-run-rs/main/install.sh | sh\n"
     "or build from a clone: cargo build --release --locked && cp target/release/dag-run ~/.local/bin/"
 )
 

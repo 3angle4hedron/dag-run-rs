@@ -3,7 +3,7 @@ version: 0.1.0
 description: "DAG runs for Hermes: plan a goal as small nodes, parallel ready nodes, write-scope isolation, repair nodes and a separate verify node."
 author: dag-run-rs contributors
 license: MIT OR Apache-2.0
-homepage: https://github.com/Hermes-cli-rs/dag-run-rs
+homepage: https://github.com/Lobotomy-Labs/dag-run-rs
 manifest_version: 2
 kind: standalone
 requires_hermes: ">=0.21.0"

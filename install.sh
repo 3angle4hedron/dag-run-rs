@@ -20,7 +20,7 @@ prebuilt() {
     exit 1
   }
   command -v curl >/dev/null || { echo "missing: curl (or install Rust to build instead)" >&2; exit 1; }
-  url="https://github.com/Hermes-cli-rs/dag-run-rs/releases/download/v$version"
+  url="https://github.com/Lobotomy-Labs/dag-run-rs/releases/download/v$version"
   dir=$(mktemp -d)
   trap 'rm -rf "$dir"' EXIT
   curl -fsSL -o "$dir/dag-run-x86_64-linux" "$url/dag-run-v$version-x86_64-linux"

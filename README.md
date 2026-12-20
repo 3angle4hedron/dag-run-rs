@@ -228,3 +228,14 @@ Everything is Rust: one binary per job, egui for GUIs, no Python/Node runtimes i
 - **Stack manifest:** [stack.json](https://github.com/Lobotomy-Labs/lobotomy-stack/blob/main/stack.json) · stack version `0.5.0` · this part `dag-run-rs` (commit record lives in stack.json, not here: a part README citing its own commit hash can never be committed in sync)
 - **Self-description:** `stack-part.json` · **Canonical excerpt:** [POSITIONING.md](https://github.com/Lobotomy-Labs/lobotomy-stack/blob/main/POSITIONING.md)
 <!-- STACK:AUTO:END stack -->
+
+## Rattle core
+
+The pure decisions live in a Rattle core (`rattle/core/src/dag_policy.rt`, `rattle/core/src/main.rt`, Rust dialect, `--unproved`) with a Rust twin,
+golden vectors and a differential sweep; `rattle/check.sh` builds the core and runs the vectors and
+the sweep against the twin. See [rattle/README.md](rattle/README.md).
+
+```sh
+bash rattle/build.sh
+bash rattle/check.sh
+```

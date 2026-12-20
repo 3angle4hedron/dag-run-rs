@@ -1,14 +1,14 @@
 #!/bin/sh
 # Install dag-run-rs: build (or fetch) the Rust `dag-run` binary into
-# ~/.local/bin, install the engineering/dag-run skill and the Hermes plugin.
+# ~/.local/bin, install the engineering/dag-run skill and the Lobotomy plugin.
 # Safe to run again; never touches secrets.
 #
-# PREFIX overrides ~/.local; HERMES_HOME overrides ~/.hermes;
+# PREFIX overrides ~/.local; LOBOTOMY_HOME overrides ~/.lobotomy;
 # DAG_RUN_SKILLS_DIR overrides ~/.agents/skills/engineering.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 prefix=${PREFIX:-$HOME/.local}
-hermes_home=${HERMES_HOME:-$HOME/.hermes}
+lobotomy_home=${LOBOTOMY_HOME:-$HOME/.lobotomy}
 skills_dir=${DAG_RUN_SKILLS_DIR:-$HOME/.agents/skills/engineering}
 bin_dir="$prefix/bin"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$here/Cargo.toml" | head -n 1)
@@ -49,12 +49,12 @@ if [ -f "$here/skills/dag-run/SKILL.md" ]; then
 fi
 
 if [ -d "$here/plugin" ] && [ -f "$here/plugin/plugin.yaml" ]; then
-  mkdir -p "$hermes_home/plugins/dag-run"
-  cp "$here/plugin/plugin.yaml" "$hermes_home/plugins/dag-run/plugin.yaml"
-  cp "$here/plugin/__init__.py" "$hermes_home/plugins/dag-run/__init__.py"
+  mkdir -p "$lobotomy_home/plugins/dag-run"
+  cp "$here/plugin/plugin.yaml" "$lobotomy_home/plugins/dag-run/plugin.yaml"
+  cp "$here/plugin/__init__.py" "$lobotomy_home/plugins/dag-run/__init__.py"
 fi
 
 "$bin_dir/dag-run" --version
 echo "installed: $bin_dir/dag-run"
 echo "skill:     $skills_dir/dag-run/SKILL.md"
-echo "plugin:    $hermes_home/plugins/dag-run (enable with: hermes plugins enable dag-run)"
+echo "plugin:    $lobotomy_home/plugins/dag-run (enable with: lobotomy plugins enable dag-run)"

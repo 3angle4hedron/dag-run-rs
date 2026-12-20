@@ -1,0 +1,783 @@
+//! dag-run pure spec-validation policy core in Rattle's Rust dialect.
+//!
+//! Pure decisions only (no I/O, clock, environment or network): the graph and
+//! write-scope validation the Rust shell in `src/spec.rs` runs at `define`,
+//! `extend` and `validate` time:
+//!   - `normalize_scope`: scope entry -> (prefix, glob);
+//!   - `scopes_overlap`: first overlapping entry pair of two write scopes;
+//!   - `layer_of`: longest-path layer per node and the nodes stuck on a cycle;
+//!   - `validate`: every problem a spec has (`no_nodes`, `empty_id`,
+//!     `duplicate_id`, `self_dependency`, `unknown_dependency`,
+//!     `read_only_with_scope`, `unknown_kind`, `no_verify_node`,
+//!     `multiple_verify_nodes`, `verify_not_terminal`, `cycle`,
+//!     `shared_write_scope`), plus the layers and node order.
+//!
+//! The Rust twin in `../twin` calls `dag_run::spec` directly and renders the
+//! same CLI lines; `../vectors/dag-v1.tsv` pins the output and `../check.sh`
+//! diffs Rattle against the twin.
+
+#![dialect(Rust)]
+
+pub struct Node {
+    pub id: String,
+    pub kind: String,
+    pub read_only: bool,
+    pub depends_on: Vec<String>,
+    pub write_scope: Vec<String>,
+}
+
+pub struct Problem {
+    code: String,
+    message: String,
+    nodes: Vec<String>,
+}
+
+pub struct ParentEntry {
+    id: String,
+    parents: Vec<String>,
+}
+
+pub struct Placed {
+    id: String,
+    depth: usize,
+}
+
+pub struct Validation {
+    ok: bool,
+    problems: Vec<Problem>,
+    layers: Vec<Vec<String>>,
+    order: Vec<String>,
+}
+
+// ---------------------------------------------------------------- char helpers
+
+fn is_ws(c: char) -> bool {
+    let n = c as u32;
+    (n >= 9 && n <= 13)
+        || n == 32
+        || n == 133
+        || n == 160
+        || n == 5760
+        || (n >= 8192 && n <= 8202)
+        || n == 8232
+        || n == 8233
+        || n == 8239
+        || n == 8287
+        || n == 12288
+}
+
+fn chars_of(s: &str) -> Vec<char> {
+    let mut v: Vec<char> = Vec::new();
+    for c in s.chars() {
+        v.push(c);
+    }
+    v
+}
+
+fn chars_to_string(v: &Vec<char>, from: usize, to: usize) -> String {
+    let mut out = String::new();
+    let mut i = from;
+    while i < to && i < v.len() {
+        out.push(v[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Unicode White_Space trim, matching Rust `str::trim` (Rattle's `trim` is ASCII-only).
+fn trim_str(s: &str) -> String {
+    let v = chars_of(s);
+    let mut start = 0usize;
+    let mut end = v.len();
+    while start < end && is_ws(v[start]) {
+        start += 1;
+    }
+    while end > start && is_ws(v[end - 1]) {
+        end -= 1;
+    }
+    chars_to_string(&v, start, end)
+}
+
+fn slashify(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        if c == '\\' {
+            out.push('/');
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn byte_slice(s: &str, from: usize, to: usize) -> String {
+    let b = s.as_bytes();
+    let mut v: Vec<u8> = Vec::new();
+    let mut i = from;
+    while i < to && i < b.len() {
+        v.push(b[i]);
+        i += 1;
+    }
+    match String::from_utf8(v) {
+        Ok(x) => x,
+        Err(_) => String::new(),
+    }
+}
+
+fn glob_at(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    let mut i = 0usize;
+    while i < b.len() {
+        let c = b[i];
+        if c == b'*' || c == b'?' || c == b'[' {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn copy_str(s: &str) -> String {
+    let mut out = String::new();
+    out.push_str(s);
+    out
+}
+
+// ---------------------------------------------------------------- scope entries
+
+/// Normalized scope entry: (prefix, glob). A glob entry is reduced to the
+/// directory prefix before its first `*`, `?` or `[`; a literal stays a path.
+pub fn normalize_prefix(raw: &str) -> (String, bool) {
+    let mut s = slashify(trim_str(raw).as_str());
+    loop {
+        let stripped = match s.strip_prefix("./") {
+            Some(rest) => String::from(rest),
+            None => break,
+        };
+        s = stripped;
+    }
+    while s.ends_with("/") && s.len() > 1 {
+        s.pop();
+    }
+    match glob_at(s.as_str()) {
+        Some(idx) => {
+            let mut prefix = byte_slice(s.as_str(), 0, idx);
+            if prefix.ends_with("/") {
+                prefix.pop();
+            }
+            (prefix, true)
+        }
+        None => {
+            if s == "." {
+                (String::new(), false)
+            } else {
+                (s, false)
+            }
+        }
+    }
+}
+
+fn prefix_covers(dir: &str, path: &str) -> bool {
+    if dir.is_empty() {
+        return true;
+    }
+    if path == dir {
+        return true;
+    }
+    let mut pre = copy_str(dir);
+    pre.push('/');
+    path.starts_with(pre.as_str())
+}
+
+fn entries_overlap(a: &(String, bool), b: &(String, bool)) -> bool {
+    prefix_covers(a.0.as_str(), b.0.as_str()) || prefix_covers(b.0.as_str(), a.0.as_str())
+}
+
+/// True when two write-scope entries can name the same file or directory.
+pub fn scope_overlap(a: &str, b: &str) -> bool {
+    let na = normalize_prefix(a);
+    let nb = normalize_prefix(b);
+    entries_overlap(&na, &nb)
+}
+
+/// First overlapping entry pair of two write scopes, if any.
+pub fn scopes_overlap(a: &Vec<String>, b: &Vec<String>) -> Option<(String, String)> {
+    for x in a.iter() {
+        let nx = normalize_prefix(x.as_str());
+        for y in b.iter() {
+            let ny = normalize_prefix(y.as_str());
+            if entries_overlap(&nx, &ny) {
+                return Some((copy_str(x.as_str()), copy_str(y.as_str())));
+            }
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------- graph layers
+
+fn known_has(ids: &Vec<String>, x: &str) -> bool {
+    for id in ids.iter() {
+        if id == x {
+            return true;
+        }
+    }
+    false
+}
+
+fn placed_get(placed: &Vec<Placed>, x: &str) -> Option<usize> {
+    for p in placed.iter() {
+        if p.id == x {
+            return Some(p.depth);
+        }
+    }
+    None
+}
+
+fn placed_put(placed: &mut Vec<Placed>, id: &str, depth: usize) {
+    if placed_get(placed, id).is_none() {
+        placed.push(Placed {
+            id: copy_str(id),
+            depth,
+        });
+    }
+}
+
+/// Parents of `id`: the last entry wins, like `BTreeMap::insert`.
+fn parents_get(parents: &Vec<ParentEntry>, id: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for e in parents.iter() {
+        if e.id == id {
+            found = e.parents.clone();
+        }
+    }
+    found
+}
+
+/// Longest-path layer per node and the nodes left unplaced (on or below a cycle).
+pub fn layer_of(ids: &Vec<String>, parents: &Vec<ParentEntry>) -> (Vec<Placed>, Vec<String>) {
+    let mut placed: Vec<Placed> = Vec::new();
+    let mut remaining: Vec<String> = ids.clone();
+    let mut depth = 0usize;
+    loop {
+        if remaining.is_empty() {
+            break;
+        }
+        let mut ready: Vec<String> = Vec::new();
+        for node in remaining.iter() {
+            let ps = parents_get(parents, node.as_str());
+            let mut ok = true;
+            for p in ps.iter() {
+                if p == node {
+                    ok = false;
+                } else if known_has(ids, p.as_str()) && placed_get(&placed, p.as_str()).is_none() {
+                    ok = false;
+                }
+            }
+            if ok {
+                ready.push(node.clone());
+            }
+        }
+        if ready.is_empty() {
+            break;
+        }
+        for node in ready.iter() {
+            placed_put(&mut placed, node.as_str(), depth);
+        }
+        let mut next: Vec<String> = Vec::new();
+        for n in remaining.iter() {
+            if placed_get(&placed, n.as_str()).is_none() {
+                next.push(n.clone());
+            }
+        }
+        remaining = next;
+        depth += 1;
+    }
+    (placed, remaining)
+}
+
+/// Layers of node ids (in spec order), or None when the graph has a cycle.
+pub fn layers(ids: &Vec<String>, parents: &Vec<ParentEntry>) -> Option<Vec<Vec<String>>> {
+    let (placed, stuck) = layer_of(ids, parents);
+    if !stuck.is_empty() {
+        return None;
+    }
+    let mut max_depth = 0usize;
+    for p in placed.iter() {
+        if p.depth + 1 > max_depth {
+            max_depth = p.depth + 1;
+        }
+    }
+    let mut out: Vec<Vec<String>> = Vec::new();
+    let mut i = 0usize;
+    while i < max_depth {
+        out.push(Vec::new());
+        i += 1;
+    }
+    for id in ids.iter() {
+        match placed_get(&placed, id.as_str()) {
+            Some(l) => out[l].push(id.clone()),
+            None => {}
+        }
+    }
+    Some(out)
+}
+
+// ---------------------------------------------------------------- validation
+
+fn find_node_idx(nodes: &Vec<Node>, id: &str) -> Option<usize> {
+    let mut i = 0usize;
+    while i < nodes.len() {
+        if nodes[i].id == id {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn prob(code: &str, message: String) -> Problem {
+    Problem {
+        code: copy_str(code),
+        message,
+        nodes: Vec::new(),
+    }
+}
+
+fn prob_nodes(code: &str, message: String, nodes: Vec<String>) -> Problem {
+    Problem {
+        code: copy_str(code),
+        message,
+        nodes,
+    }
+}
+
+/// Validate a spec. Returns every problem it can name, not only the first.
+pub fn validate(nodes: &Vec<Node>) -> Validation {
+    let mut problems: Vec<Problem> = Vec::new();
+    let mut ids: Vec<String> = Vec::new();
+    for n in nodes.iter() {
+        ids.push(n.id.clone());
+    }
+
+    if ids.is_empty() {
+        problems.push(prob("no_nodes", String::from("a run needs at least one node")));
+    }
+
+    let mut seen: Vec<String> = Vec::new();
+    let mut dupes: Vec<String> = Vec::new();
+    for id in ids.iter() {
+        if trim_str(id.as_str()).is_empty() {
+            problems.push(prob("empty_id", String::from("every node needs an id")));
+        } else if known_has(&seen, id.as_str()) {
+            dupes.push(id.clone());
+        } else {
+            seen.push(id.clone());
+        }
+    }
+    if !dupes.is_empty() {
+        problems.push(prob_nodes(
+            "duplicate_id",
+            String::from("node ids must be unique"),
+            dupes,
+        ));
+    }
+
+    let mut parents: Vec<ParentEntry> = Vec::new();
+    for node in nodes.iter() {
+        let mut ps: Vec<String> = Vec::new();
+        for dep in node.depends_on.iter() {
+            if dep == &node.id {
+                problems.push(prob_nodes(
+                    "self_dependency",
+                    format!("node `{}` depends on itself", node.id),
+                    vec![node.id.clone()],
+                ));
+                continue;
+            }
+            if !known_has(&ids, dep.as_str()) {
+                problems.push(prob_nodes(
+                    "unknown_dependency",
+                    format!(
+                        "node `{}` depends on unknown node `{}`",
+                        node.id, dep
+                    ),
+                    vec![node.id.clone(), dep.clone()],
+                ));
+                continue;
+            }
+            if !known_has(&ps, dep.as_str()) {
+                ps.push(dep.clone());
+            }
+        }
+        parents.push(ParentEntry {
+            id: node.id.clone(),
+            parents: ps,
+        });
+    }
+
+    for node in nodes.iter() {
+        if node.read_only && !node.write_scope.is_empty() {
+            problems.push(prob_nodes(
+                "read_only_with_scope",
+                format!("node `{}` is read_only and declares a write_scope", node.id),
+                vec![node.id.clone()],
+            ));
+        }
+        if node.kind != "work" && node.kind != "verify" {
+            problems.push(prob_nodes(
+                "unknown_kind",
+                format!(
+                    "node `{}` has unknown kind `{}` (work|verify)",
+                    node.id, node.kind
+                ),
+                vec![node.id.clone()],
+            ));
+        }
+    }
+
+    let mut verify_idx: Option<usize> = None;
+    let mut verify_count = 0usize;
+    let mut verify_ids: Vec<String> = Vec::new();
+    let mut vi = 0usize;
+    while vi < nodes.len() {
+        if nodes[vi].kind == "verify" {
+            if verify_idx.is_none() {
+                verify_idx = Some(vi);
+            }
+            verify_count += 1;
+            verify_ids.push(nodes[vi].id.clone());
+        }
+        vi += 1;
+    }
+    if verify_count == 0 {
+        problems.push(prob(
+            "no_verify_node",
+            String::from("a run needs one node with kind `verify`"),
+        ));
+    } else if verify_count > 1 {
+        problems.push(prob_nodes(
+            "multiple_verify_nodes",
+            String::from("a run has exactly one verify node"),
+            verify_ids,
+        ));
+    } else {
+        match verify_idx {
+            Some(vidx) => {
+                let v = &nodes[vidx];
+                let mut missing: Vec<String> = Vec::new();
+                for n in nodes.iter() {
+                    if n.id != v.id && !known_has(&v.depends_on, n.id.as_str()) {
+                        missing.push(n.id.clone());
+                    }
+                }
+                if !missing.is_empty() {
+                    let mut list = missing.clone();
+                    list.push(v.id.clone());
+                    problems.push(prob_nodes(
+                        "verify_not_terminal",
+                        format!("verify node `{}` must depend on every other node", v.id),
+                        list,
+                    ));
+                }
+            }
+            None => {}
+        }
+    }
+
+    let (placed, stuck) = layer_of(&ids, &parents);
+    let mut layer_list: Vec<Vec<String>> = Vec::new();
+    if !stuck.is_empty() {
+        problems.push(prob_nodes(
+            "cycle",
+            String::from("the graph has a cycle; these nodes can never start"),
+            stuck,
+        ));
+    } else {
+        let mut max_depth = 0usize;
+        for p in placed.iter() {
+            if p.depth + 1 > max_depth {
+                max_depth = p.depth + 1;
+            }
+        }
+        let mut k = 0usize;
+        while k < max_depth {
+            layer_list.push(Vec::new());
+            k += 1;
+        }
+        for id in ids.iter() {
+            match placed_get(&placed, id.as_str()) {
+                Some(l) => layer_list[l].push(id.clone()),
+                None => {}
+            }
+        }
+        for layer in layer_list.iter() {
+            let mut i = 0usize;
+            while i < layer.len() {
+                let ai = find_node_idx(nodes, layer[i].as_str());
+                match ai {
+                    Some(aidx) => {
+                        let mut j = i + 1;
+                        while j < layer.len() {
+                            match find_node_idx(nodes, layer[j].as_str()) {
+                                Some(bidx) => {
+                                    let a = &nodes[aidx];
+                                    let b = &nodes[bidx];
+                                    if !a.read_only && !b.read_only {
+                                        match scopes_overlap(&a.write_scope, &b.write_scope) {
+                                            Some(pair) => {
+                                                let x = pair.0;
+                                                let y = pair.1;
+                                                problems.push(prob_nodes(
+                                                    "shared_write_scope",
+                                                    format!(
+                                                        "nodes `{}` and `{}` can run at the same time and share write scope (`{}` vs `{}`); add an edge or one owner",
+                                                        a.id, b.id, x, y
+                                                    ),
+                                                    vec![a.id.clone(), b.id.clone()],
+                                                ));
+                                            }
+                                            None => {}
+                                        }
+                                    }
+                                }
+                                None => {}
+                            }
+                            j += 1;
+                        }
+                    }
+                    None => {}
+                }
+                i += 1;
+            }
+        }
+    }
+
+    let mut order: Vec<String> = Vec::new();
+    for layer in layer_list.iter() {
+        for id in layer.iter() {
+            order.push(id.clone());
+        }
+    }
+    Validation {
+        ok: problems.is_empty(),
+        problems,
+        layers: layer_list,
+        order,
+    }
+}
+
+// ---------------------------------------------------------------- CLI helpers
+
+fn split_list(field: &str, sep: char) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if field.is_empty() {
+        return out;
+    }
+    for part in field.split(sep) {
+        out.push(copy_str(part));
+    }
+    out
+}
+
+/// One node token: `id|kind|read_only|dep1,dep2|scope1;scope2`.
+pub fn parse_node(tok: &str) -> Option<Node> {
+    let mut parts: Vec<String> = Vec::new();
+    for p in tok.split('|') {
+        parts.push(copy_str(p));
+    }
+    if parts.len() != 5 {
+        return None;
+    }
+    Some(Node {
+        id: parts[0].clone(),
+        kind: parts[1].clone(),
+        read_only: parts[2] == "1",
+        depends_on: split_list(parts[3].as_str(), ','),
+        write_scope: split_list(parts[4].as_str(), ';'),
+    })
+}
+
+fn join_csv(items: &Vec<String>) -> String {
+    let mut out = String::new();
+    let mut i = 0usize;
+    while i < items.len() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(items[i].as_str());
+        i += 1;
+    }
+    out
+}
+
+fn join_layers(layers: &Vec<Vec<String>>) -> String {
+    let mut out = String::new();
+    let mut i = 0usize;
+    while i < layers.len() {
+        if i > 0 {
+            out.push('|');
+        }
+        out.push_str(join_csv(&layers[i]).as_str());
+        i += 1;
+    }
+    out
+}
+
+fn parents_of(nodes: &Vec<Node>) -> Vec<ParentEntry> {
+    let mut parents: Vec<ParentEntry> = Vec::new();
+    for n in nodes.iter() {
+        parents.push(ParentEntry {
+            id: n.id.clone(),
+            parents: n.depends_on.clone(),
+        });
+    }
+    parents
+}
+
+/// Render `normalize RAW`: `glob=<0|1> prefix=<prefix>`.
+pub fn render_normalize(raw: &str) -> String {
+    let (prefix, glob) = normalize_prefix(raw);
+    let g = if glob { "1" } else { "0" };
+    format!("glob={} prefix={}", g, prefix)
+}
+
+/// Render `overlap A B`: `yes` or `no`.
+pub fn render_overlap(a: &str, b: &str) -> String {
+    if scope_overlap(a, b) {
+        String::from("yes")
+    } else {
+        String::from("no")
+    }
+}
+
+/// Render `layers NODE...`.
+pub fn render_layers(nodes: &Vec<Node>) -> String {
+    let mut ids: Vec<String> = Vec::new();
+    for n in nodes.iter() {
+        ids.push(n.id.clone());
+    }
+    let parents = parents_of(nodes);
+    let (placed, stuck) = layer_of(&ids, &parents);
+    if !stuck.is_empty() {
+        return format!("cycle={}\n", join_csv(&stuck));
+    }
+    let mut max_depth = 0usize;
+    for p in placed.iter() {
+        if p.depth + 1 > max_depth {
+            max_depth = p.depth + 1;
+        }
+    }
+    let mut layers: Vec<Vec<String>> = Vec::new();
+    let mut k = 0usize;
+    while k < max_depth {
+        layers.push(Vec::new());
+        k += 1;
+    }
+    for id in ids.iter() {
+        match placed_get(&placed, id.as_str()) {
+            Some(l) => layers[l].push(id.clone()),
+            None => {}
+        }
+    }
+    let mut order: Vec<String> = Vec::new();
+    for layer in layers.iter() {
+        for id in layer.iter() {
+            order.push(id.clone());
+        }
+    }
+    format!("layers={}\norder={}\n", join_layers(&layers), join_csv(&order))
+}
+
+/// Render `validate NODE...`.
+pub fn render_validate(nodes: &Vec<Node>) -> String {
+    let v = validate(nodes);
+    let ok = if v.ok { 1 } else { 0 };
+    let mut out = format!("ok={} problems={}\n", ok, v.problems.len());
+    for p in v.problems.iter() {
+        out.push_str(
+            format!(
+                "problem {} nodes={} msg={}\n",
+                p.code,
+                join_csv(&p.nodes),
+                p.message
+            )
+            .as_str(),
+        );
+    }
+    out.push_str(format!("layers={}\n", join_layers(&v.layers)).as_str());
+    out.push_str(format!("order={}\n", join_csv(&v.order)).as_str());
+    out
+}
+
+// ---------------------------------------------------------------- selftest
+
+fn nodes_of(tokens: &[&str]) -> Vec<Node> {
+    let mut out: Vec<Node> = Vec::new();
+    for t in tokens.iter() {
+        match parse_node(t) {
+            Some(n) => out.push(n),
+            None => {}
+        }
+    }
+    out
+}
+
+pub fn selftest() -> Vec<(&'static str, bool)> {
+    let valid = nodes_of(&[
+        "a|work|0||src/a/**",
+        "b|work|0|a|src/a/**",
+        "verify|verify|1|a,b|",
+    ]);
+    let shared = nodes_of(&[
+        "a|work|0||src/**",
+        "b|work|0||src/a.ts",
+        "verify|verify|1|a,b|",
+    ]);
+    let cyclic = nodes_of(&[
+        "a|work|0|b|x",
+        "b|work|0|a|y",
+        "verify|verify|1|a,b|",
+    ]);
+    let no_verify = nodes_of(&["a|work|0||x"]);
+    let v = validate(&valid);
+    let s = validate(&shared);
+    let c = validate(&cyclic);
+    let n = validate(&no_verify);
+    let (p, g) = normalize_prefix("./src/**/");
+    let parsed = match parse_node("a|work|0|b,c|x;y") {
+        Some(x) => {
+            x.id == "a"
+                && x.kind == "work"
+                && !x.read_only
+                && x.depends_on.len() == 2
+                && x.write_scope.len() == 2
+        }
+        None => false,
+    };
+    vec![
+        ("normalize glob prefix", p == "src" && g),
+        (
+            "normalize dot is empty prefix",
+            normalize_prefix(".").0.is_empty() && !normalize_prefix(".").1,
+        ),
+        (
+            "normalize literal",
+            normalize_prefix("src/a.rs") == (String::from("src/a.rs"), false),
+        ),
+        ("overlap glob covers file", scope_overlap("src/**", "src/a/b.ts")),
+        (
+            "overlap sibling prefixes do not",
+            !scope_overlap("src/a/**", "src/b/**"),
+        ),
+        ("valid graph ok", v.ok && v.layers.len() == 3),
+        ("valid graph order", join_csv(&v.order) == "a,b,verify"),
+        (
+            "same layer shared scope refused",
+            !s.ok && s.problems[0].code == "shared_write_scope",
+        ),
+        ("cycle named", !c.ok && c.problems[0].code == "cycle"),
+        ("no verify named", !n.ok && n.problems[0].code == "no_verify_node"),
+        ("node token parses", parsed),
+    ]
+}

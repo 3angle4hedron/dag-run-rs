@@ -25,6 +25,12 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Tests
         run: cargo test --locked
+      - name: Rattle twin format check
+        run: cargo fmt --manifest-path rattle/twin/Cargo.toml -- --check
+      - name: Rattle twin clippy (deny warnings)
+        run: cargo clippy --manifest-path rattle/twin/Cargo.toml --locked --all-targets -- -D warnings
+      - name: Rattle twin build
+        run: cargo build --manifest-path rattle/twin/Cargo.toml --locked --release
       - name: Rustdoc (deny warnings)
         run: cargo doc --locked --no-deps
         env:

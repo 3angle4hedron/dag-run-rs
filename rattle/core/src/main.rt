@@ -1,0 +1,142 @@
+//! CLI for the dag-run pure spec-validation core.
+//!
+//! Same commands, output lines and exit codes as the Rust twin in `../twin`:
+//!   normalize RAW
+//!   overlap ENTRY_A ENTRY_B
+//!   layers NODE...
+//!   validate NODE...
+//!   selftest
+//! A NODE token is `id|kind|read_only|dep1,dep2|scope1;scope2` (`1` = read_only).
+//! `validate` exits 0 when the spec is ok and 2 when it has problems; bad usage
+//! exits 2; selftest exits 1 when a check fails.
+
+#![dialect(Rust)]
+
+mod dag_policy;
+
+use std::env;
+use std::io::{self, Write};
+use std::process::ExitCode;
+
+const USAGE: &str = "usage: dag-policy <normalize RAW|overlap ENTRY_A ENTRY_B|layers NODE...|validate NODE...|selftest>\n";
+
+fn print_usage(out: &mut io::Stdout) -> io::Result<()> {
+    out.write_all(USAGE.as_bytes())?;
+    out.flush()
+}
+
+fn write_line(out: &mut io::Stdout, text: &str) -> io::Result<()> {
+    out.write_all(text.as_bytes())?;
+    out.write_all(b"\n")?;
+    out.flush()
+}
+
+fn write_text(out: &mut io::Stdout, text: &str) -> io::Result<()> {
+    out.write_all(text.as_bytes())?;
+    out.flush()
+}
+
+fn parse_nodes(args: &Vec<String>, from: usize) -> Option<Vec<dag_policy::Node>> {
+    let mut nodes: Vec<dag_policy::Node> = Vec::new();
+    let mut i = from;
+    while i < args.len() {
+        match dag_policy::parse_node(args[i].as_str()) {
+            Some(n) => nodes.push(n),
+            None => return None,
+        }
+        i += 1;
+    }
+    Some(nodes)
+}
+
+fn main() -> io::Result<ExitCode> {
+    let args: Vec<String> = env::args().collect();
+    let mut out = io::stdout();
+    if args.len() < 2 {
+        print_usage(&mut out)?;
+        return Ok(ExitCode::from(2));
+    }
+    let cmd = args[1].as_str();
+    match cmd {
+        "normalize" => {
+            if args.len() != 3 {
+                print_usage(&mut out)?;
+                return Ok(ExitCode::from(2));
+            }
+            let line = dag_policy::render_normalize(args[2].as_str());
+            write_line(&mut out, line.as_str())?;
+            Ok(ExitCode::SUCCESS)
+        }
+        "overlap" => {
+            if args.len() != 4 {
+                print_usage(&mut out)?;
+                return Ok(ExitCode::from(2));
+            }
+            let line = dag_policy::render_overlap(args[2].as_str(), args[3].as_str());
+            write_line(&mut out, line.as_str())?;
+            Ok(ExitCode::SUCCESS)
+        }
+        "layers" => {
+            match parse_nodes(&args, 2) {
+                Some(nodes) => {
+                    let text = dag_policy::render_layers(&nodes);
+                    write_text(&mut out, text.as_str())?;
+                    Ok(ExitCode::SUCCESS)
+                }
+                None => {
+                    print_usage(&mut out)?;
+                    Ok(ExitCode::from(2))
+                }
+            }
+        }
+        "validate" => {
+            match parse_nodes(&args, 2) {
+                Some(nodes) => {
+                    let text = dag_policy::render_validate(&nodes);
+                    write_text(&mut out, text.as_str())?;
+                    if text.starts_with("ok=1") {
+                        Ok(ExitCode::SUCCESS)
+                    } else {
+                        Ok(ExitCode::from(2))
+                    }
+                }
+                None => {
+                    print_usage(&mut out)?;
+                    Ok(ExitCode::from(2))
+                }
+            }
+        }
+        "selftest" => {
+            let checks = dag_policy::selftest();
+            let mut passed = 0usize;
+            let mut failed = 0usize;
+            for (name, ok) in checks.iter() {
+                if *ok {
+                    let line = format!("PASS {}", name);
+                    write_line(&mut out, line.as_str())?;
+                    passed += 1;
+                } else {
+                    let line = format!("FAIL {}", name);
+                    write_line(&mut out, line.as_str())?;
+                    failed += 1;
+                }
+            }
+            let summary = format!(
+                "vectors: {} passed, {} failed, {} total",
+                passed,
+                failed,
+                passed + failed
+            );
+            write_line(&mut out, summary.as_str())?;
+            if failed == 0 {
+                Ok(ExitCode::SUCCESS)
+            } else {
+                Ok(ExitCode::from(1))
+            }
+        }
+        _ => {
+            print_usage(&mut out)?;
+            Ok(ExitCode::from(2))
+        }
+    }
+}

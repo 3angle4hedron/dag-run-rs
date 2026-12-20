@@ -162,7 +162,13 @@ pointer to read the handoff, not proof of who wrote the file.
 ```sh
 cargo test --locked
 python3 -m unittest tests/test_plugin_scope_guard.py
+./rattle/check.sh
 ```
+
+`rattle/` holds the Rattle core for the pure validation decisions
+(`normalize_scope`, `scopes_overlap`, `layer_of`, `validate`), a Rust twin that
+calls `dag_run::spec` directly, golden vectors and the differential sweep. See
+`rattle/README.md`.
 
 ## Clean room
 

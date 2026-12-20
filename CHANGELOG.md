@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Rattle core (`rattle/`): pure spec-validation decisions (`normalize_scope`, `scopes_overlap`, `layer_of`, `layers`, `validate`) in Rattle's Rust dialect, built `--unproved`; a Rust twin that calls `dag_run::spec` directly, 41 golden vectors and a 5194-case differential sweep (`rattle/check.sh`).
 - `define --carry-forward BASE`: carry accepted, unchanged nodes (same id, prompt, write_scope, depends_on, role, kind, handoff present) from an earlier run of the same goal, workspace and base; carried nodes are `carried`, never handed out, never settled in the new run; verify always runs again; a node whose parent runs again runs again too; JSON `carry_forward` report with `carried` and `not_carried` reasons; `carry_base` kept either way.
 - `extend --run R --spec FILE [--found-by NODE]`: add a round of work nodes to a run whose every node is satisfied (max 2 rounds, `extend_limit_reached`); whole-graph re-check (edges, cycle, same-layer write scope); new criteria ids only; the verify node gains edges to the new nodes and is re-opened (`unverified` until it accepts); new nodes get `origin: extend:<round>`.
 - Record `schema` 2 (adds `carry_base`, `carried_from`, `extends`); schema 1 records still load.

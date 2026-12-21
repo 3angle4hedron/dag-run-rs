@@ -179,7 +179,7 @@ pub fn state_dir() -> PathBuf {
     }
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
     PathBuf::from(home)
-        .join(".hermes")
+        .join(".lobotomy")
         .join("state")
         .join("dag")
 }

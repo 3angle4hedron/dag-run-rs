@@ -1,10 +1,10 @@
-"""dag-run Hermes plugin: a goal as a graph of small nodes.
+"""dag-run Lobotomy Labs plugin: a goal as a graph of small nodes.
 
 Surfaces:
 
 * tool ``dag_run`` (action: validate|define|status|ready|settle|report|repair|verdict|run)
 * slash command ``/dag-run <action> ...``
-* CLI subcommand ``hermes dag-run ...`` (passthrough to the Rust binary)
+* CLI subcommand ``lobotomy dag-run ...`` (passthrough to the Rust binary)
 * ``pre_tool_call`` hook: a child bound by ``DAG_RUN_BINDING=<run>/<node>``
   (set by ``dag-run run --exec``) may not ``write_file``/``patch`` a path its
   node's write_scope does not cover; ``dag-run scope-check`` decides, and any

@@ -1,18 +1,18 @@
 # dag-run-rs
 
-DAG runs for Hermes Agent. A goal becomes a graph of small nodes. Ready nodes
+DAG runs for Lobotomy Labs Agent. A goal becomes a graph of small nodes. Ready nodes
 run in parallel; two nodes that can run at the same time never share a write
 scope; a failed node is repaired before anything reports done; a separate
 `verify` node checks the goal and its criteria.
 
-Rust crate + binary `dag-run`, a Hermes plugin (`plugin/`), a skill
+Rust crate + binary `dag-run`, a Lobotomy Labs plugin (`plugin/`), a skill
 (`skills/dag-run/SKILL.md`) and an installer.
 
 ## Install
 
 ```sh
 ./install.sh
-hermes plugins enable dag-run
+lobotomy plugins enable dag-run
 ```
 
 ## Spec
@@ -47,8 +47,8 @@ dag-run verdict --run <id>
 dag-run run --spec spec.json --auto-accept --max-parallel 4
 ```
 
-In Hermes: the `dag_run` tool (actions `validate|define|status|ready|settle|
-report|repair|extend|verdict|run`), slash `/dag-run`, CLI `hermes dag-run ...`.
+In Lobotomy Labs: the `dag_run` tool (actions `validate|define|status|ready|settle|
+report|repair|extend|verdict|run`), slash `/dag-run`, CLI `lobotomy dag-run ...`.
 
 ## Carry forward and extend
 
@@ -94,7 +94,7 @@ glob is reduced to its prefix before the first `*`, `?` or `[`.
 
 ## State and verdict
 
-One JSON record per run at `~/.hermes/state/dag/<run>/run.json` (override
+One JSON record per run at `~/.lobotomy/state/dag/<run>/run.json` (override
 `DAG_RUN_STATE_DIR`), with handoffs under `handoff/<node>.md` and a lock file.
 State is derived on every read:
 
@@ -113,7 +113,7 @@ its own dependencies are satisfied.
 `dag-run run` (or `dag_run` action `run`) executes ready nodes in batches with
 a fixed-argv template — no shell is spawned. Placeholders: `{prompt} {model}
 {provider} {effort} {handoff} {node} {goal}`. Default template:
-`hermes -z {prompt} -m <lane model> --provider <p> --reasoning <effort>`, where
+`lobotomy -z {prompt} -m <lane model> --provider <p> --reasoning <effort>`, where
 the lane comes from `lane-router` when installed. Exit 0 marks a node
 `reported` (or `accepted` with `--auto-accept`), non-zero marks it `failed`
 with the stderr tail as its note; a verify node's criteria come from
@@ -186,12 +186,12 @@ Everything is Rust: one binary per job, egui for GUIs, no Python/Node runtimes i
 
 | Part | Role |
 |---|---|
-| [hermes-powerkit](https://github.com/Lobotomy-Labs/powerkit) | setup and control plane |
-| [littlebit-hermes-rs](https://github.com/Lobotomy-Labs/littlebit-rs) | local skill runtime and tiny models |
-| [lobby-multiplayer-rs](https://github.com/Lobotomy-Labs/lobby-multiplayer-rs) | multi-agent build board and group council |
-| [free-council-rs](https://github.com/Lobotomy-Labs/free-council-rs) | free LLM tracker, key page and councils |
-| [lobby-hub-rs](https://github.com/Lobotomy-Labs/lobby-hub-rs) | group-question HTTP hub |
-| [hermes-tui-rs](https://github.com/Lobotomy-Labs/tui-rs) | terminal front-end |
+|| [lobotomy-powerkit](https://github.com/Lobotomy-Labs/lobotomy-powerkit) | setup and control plane |
+|| [littlebit-lobotomy-rs](https://github.com/Lobotomy-Labs/littlebit-lobotomy-rs) | local skill runtime and tiny models |
+|| [lobby-multiplayer-rs](https://github.com/Lobotomy-Labs/lobby-multiplayer-rs) | multi-agent build board and group council |
+|| [free-council-rs](https://github.com/Lobotomy-Labs/free-council-rs) | free LLM tracker, key page and councils |
+|| [lobby-hub-rs](https://github.com/Lobotomy-Labs/lobby-hub-rs) | group-question HTTP hub |
+|| [lobotomy-tui-rs](https://github.com/Lobotomy-Labs/lobotomy-tui-rs) | terminal front-end |
 | [researcher-loop-rs](https://github.com/Lobotomy-Labs/researcher-loop-rs) | free research worker feeding LittleBit |
 | [audit-agent-rs](https://github.com/Lobotomy-Labs/audit-agent-rs) | repo and stack audit CLI |
 | [powerkit-android](https://github.com/Lobotomy-Labs/powerkit-android) | one-click hub and Android app |
@@ -206,11 +206,11 @@ Everything is Rust: one binary per job, egui for GUIs, no Python/Node runtimes i
 | secure-tree-rs | repo inventory, git-bundle backup, restore proof, encrypted single-repo snapshot and GitHub hardening CLI + skill |
 | ciphersphere-rs | encrypted messaging core: identities, sealed envelopes, encrypted group state, local blind relay |
 | ballast-rs | investor toolkit: measured strategies, portfolio sizing and drift, bootstrap projections, risk quiz, live quotes |
-| jarvis-vr-rs | voice assistant core, VR client protocol hub and installable WebXR app for Hermes |
+| jarvis-vr-rs | voice assistant core, VR client protocol hub and installable WebXR app for Lobotomy Labs |
 | demiurge-rs | Demiurge studio core (Rust): requests, kinds, measured gate, pricing, catalogue, storefront serve/export, egui floor window |
 | announce-rs | release announcer for X and LinkedIn |
 | oldpy-rs | parity smoke test |
-| hermes-port-rs | port a machine's prior AI setup into Hermes — scan, plan, safe apply, Rust rebuild plans |
+| lobotomy-port-rs | port a machine's prior AI setup into Lobotomy Labs — scan, plan, safe apply, Rust rebuild plans |
 | [artbridge-rs](https://github.com/Lobotomy-Labs/artbridge-rs) | bridge and control client for 19 installed design apps |
 | [token-spend-rs](https://github.com/Lobotomy-Labs/token-spend-rs) | token cost and spend analysis |
 | [errfix-rs](https://github.com/Lobotomy-Labs/errfix-rs) | report errors and fix them |
@@ -218,8 +218,8 @@ Everything is Rust: one binary per job, egui for GUIs, no Python/Node runtimes i
 | [lane-router-rs](https://github.com/Lobotomy-Labs/lane-router-rs) | lane router: work category -> model chain, reasoning effort, fallback and picker |
 | [dag-run-rs](https://github.com/Lobotomy-Labs/dag-run-rs) | DAG node runs: goal -> graph of nodes, parallel ready nodes, write-scope isolation, repair and verify |
 | [skill-router-rs](https://github.com/Lobotomy-Labs/skill-router-rs) | skill router: index the shared skill library and route a task to the expert skills that fit |
-| [hermes-parity-rs](https://github.com/Lobotomy-Labs/parity-rs) | parity agent group: capability snapshot, parity matrix across every Hermes version, per-version builder agents, check/build/release, timer |
-| [hermes-backup-rs](https://github.com/Lobotomy-Labs/backup-rs) | profile backup, verify and restore |
+|| [lobotomy-parity-rs](https://github.com/Lobotomy-Labs/lobotomy-parity-rs) | parity agent group: capability snapshot, parity matrix across every Lobotomy Labs version, per-version builder agents, check/build/release, timer |
+|| [lobotomy-backup-rs](https://github.com/Lobotomy-Labs/lobotomy-backup-rs) | profile backup, verify and restore |
 | [skill-review-rs](https://github.com/Lobotomy-Labs/skill-review-rs) | skill revision review, approve, rollback, protect |
 | [gateway-trust-rs](https://github.com/Lobotomy-Labs/gateway-trust-rs) | gateway TLS pinning and credential hygiene audit |
 | [context-meter-rs](https://github.com/Lobotomy-Labs/context-meter-rs) | chat context usage estimate and compaction planner |

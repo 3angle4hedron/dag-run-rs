@@ -48,11 +48,11 @@ pub fn split_template(template: &str) -> Vec<String> {
     words
 }
 
-/// Default executor: Hermes one-shot on the lane's model, or the host default.
+/// Default executor: Lobotomy Labs one-shot on the lane's model, or the host default.
 pub fn default_template(node: &DispatchNode) -> String {
     match (&node.lane.model, &node.lane.provider, &node.lane.effort) {
         (Some(model), provider, effort) => {
-            let mut t = format!("hermes -z {{prompt}} -m {model}");
+            let mut t = format!("lobotomy -z {{prompt}} -m {model}");
             if let Some(p) = provider {
                 t.push_str(&format!(" --provider {p}"));
             }
@@ -61,7 +61,7 @@ pub fn default_template(node: &DispatchNode) -> String {
             }
             t
         }
-        _ => "hermes -z {prompt}".to_string(),
+        _ => "lobotomy -z {prompt}".to_string(),
     }
 }
 
@@ -348,10 +348,10 @@ mod tests {
         let n = node("a", "do it");
         assert_eq!(
             default_template(&n),
-            "hermes -z {prompt} -m opus --provider claude-direct --reasoning high"
+            "lobotomy -z {prompt} -m opus --provider claude-direct --reasoning high"
         );
         let argv = build_argv(&n, "", "goal");
-        assert_eq!(argv[0], "hermes");
+        assert_eq!(argv[0], "lobotomy");
         assert_eq!(argv[2], "do it");
         assert!(argv.contains(&"opus".to_string()));
     }

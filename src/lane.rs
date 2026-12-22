@@ -33,11 +33,31 @@ fn lane_bin() -> Option<String> {
 }
 
 fn which(bin: &str) -> Option<String> {
-    let path = std::env::var("PATH").ok()?;
-    for dir in path.split(':') {
-        let candidate = std::path::Path::new(dir).join(bin);
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        let candidate = dir.join(bin);
         if candidate.is_file() {
             return Some(candidate.to_string_lossy().to_string());
+        }
+        #[cfg(windows)]
+        {
+            // Native PATH lookup probes PATHEXT for bare names (claude -> claude.cmd).
+            let wanted = bin.to_ascii_lowercase();
+            if !wanted.ends_with(".exe")
+                && !wanted.ends_with(".cmd")
+                && !wanted.ends_with(".bat")
+                && !wanted.ends_with(".com")
+            {
+                for ext in ["exe", "cmd", "bat", "com"] {
+                    let c = dir.join(format!("{bin}.{ext}"));
+                    if c.is_file() {
+                        return Some(c.to_string_lossy().to_string());
+                    }
+                }
+            }
         }
     }
     None
@@ -134,7 +154,9 @@ mod tests {
 
     #[test]
     fn which_finds_a_binary_on_path() {
-        assert!(which("sh").is_some());
+        // "sh" on unix, "cmd" on Windows (cmd.exe): a binary every host has.
+        let known = if cfg!(windows) { "cmd" } else { "sh" };
+        assert!(which(known).is_some(), "which({known}) should find a binary on PATH");
         assert!(which("definitely-not-a-real-binary-xyz").is_none());
     }
 }

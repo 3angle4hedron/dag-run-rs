@@ -52,6 +52,12 @@ if [ -d "$here/plugin" ] && [ -f "$here/plugin/plugin.yaml" ]; then
   mkdir -p "$lobotomy_home/plugins/dag-run"
   cp "$here/plugin/plugin.yaml" "$lobotomy_home/plugins/dag-run/plugin.yaml"
   cp "$here/plugin/__init__.py" "$lobotomy_home/plugins/dag-run/__init__.py"
+  if [ -d "$here/plugin/dashboard" ]; then
+    mkdir -p "$lobotomy_home/plugins/dag-run/dashboard/dist"
+    cp "$here/plugin/dashboard/manifest.json" "$lobotomy_home/plugins/dag-run/dashboard/manifest.json"
+    cp "$here/plugin/dashboard/plugin_api.py" "$lobotomy_home/plugins/dag-run/dashboard/plugin_api.py"
+    cp "$here/plugin/dashboard/dist/index.js" "$lobotomy_home/plugins/dag-run/dashboard/dist/index.js"
+  fi
 fi
 
 "$bin_dir/dag-run" --version

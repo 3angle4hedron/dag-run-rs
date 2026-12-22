@@ -568,7 +568,7 @@ fn cli_executor_binds_each_child_to_its_run_and_node() {
             "--run",
             "sc2",
             "--exec",
-            "sh -c 'printf %s \"$DAG_RUN_BINDING\" > {handoff}'",
+            "sh -c 'printf %s \"$DAG_RUN_BINDING\" > \"{handoff}\"'",
             "--auto-accept",
         ])
         .env("DAG_RUN_STATE_DIR", &state)

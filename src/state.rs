@@ -1645,7 +1645,9 @@ mod tests {
         let from = a.carried_from.clone().unwrap();
         assert_eq!(from.run, "feat1");
         assert!(
-            from.handoff.ends_with("feat1/handoff/a.md"),
+            from.handoff
+                .replace('\\', "/")
+                .ends_with("feat1/handoff/a.md"),
             "{}",
             from.handoff
         );
